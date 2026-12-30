@@ -162,7 +162,9 @@ export function absorb(state: State, event: Event, now: number): void {
       return
     }
     case "weighed":
-      if (last?.kind === "weighed") last.results.push(event.result)
+      // A grade can change once every test has one.
+      if (last?.kind === "weighed")
+        last.results = [...last.results.filter((r) => r.test !== event.result.test), event.result]
       else add({ kind: "weighed", results: [event.result], born: now })
       return
     case "holding":

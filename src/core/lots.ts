@@ -79,19 +79,24 @@ function aliased(path: string, rest: string): string[] {
   }
 }
 
+function pythonImports(path: string, text: string): string[] {
+  const names = (list: string) => list.replace(/#.*|\bas\s+\w+/g, "").match(/[.\w]+/g) ?? []
+  const plain = [...text.matchAll(/^\s*import\s+([^\n#;]+)/gm)].flatMap((m) => names(m[1]!))
+  const from = [...text.matchAll(/^\s*from\s+([.\w]+)\s+import\s+(\([^)]*\)|[^\n#;]+)/gm)].flatMap((m) => {
+    const dots = m[1]!.length - m[1]!.replace(/^\.+/, "").length
+    const rest = m[1]!.slice(dots).replaceAll(".", "/")
+    const base = dots > 0 ? join(dirname(path), "../".repeat(dots - 1), rest) : rest
+    // What follows `import` may be a module of its own.
+    return [base, ...names(m[2]!).map((member) => join(base, member))]
+  })
+  return [...plain.map((name) => name.replaceAll(".", "/")), ...from]
+}
+
 /** Files of this repository that a file imports by relative path or by the usual alias. */
 export function importsOf(path: string, text: string, known: { has: (path: string) => boolean }): string[] {
   const python = familyOf(path) === "python"
   const specs = python
-    ? [...text.matchAll(/^\s*(?:from\s+([.\w]+)\s+import\s+(\([^)]*\)|[^\n#;]+)|import\s+([.\w]+))/gm)].flatMap((m) => {
-        const name = (m[1] ?? m[3])!
-        const dots = /^\.*/.exec(name)![0].length
-        const rest = name.slice(dots).replaceAll(".", "/")
-        const base = dots > 0 ? join(dirname(path), "../".repeat(dots - 1), rest) : rest
-        // What follows `import` may be a module of its own.
-        const members = (m[2] ?? "").replace(/#.*|\bas\s+\w+/g, "").match(/\w+/g) ?? []
-        return [base, ...members.map((member) => join(base, member))]
-      })
+    ? pythonImports(path, text)
     : [...text.matchAll(/(?:from|import|require)\s*\(?\s*["'](\.{1,2}|[@~#])(\/[^"']+)["']/g)].flatMap(
         ([, root, rest]) => (root!.startsWith(".") ? join(dirname(path), root! + rest!) : aliased(path, rest!)),
       )

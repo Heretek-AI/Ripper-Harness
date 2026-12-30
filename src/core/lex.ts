@@ -186,10 +186,10 @@ export function lex(text: string, family: Family): Lexed {
     return { zones, comments }
   }
 
-  if (family === "shell" || family === "hash") return hashed(text, family === "shell")
+  if (family === "shell" || family === "hash") return HashReader.read(text, family === "shell")
 
   const c = family === "c" || family === "nested"
-  const line = family === "dash" ? "--" : c ? "//" : undefined
+  const line = LINE_COMMENT[family]
   const blockEnd = (from: number) => {
     if (family !== "nested") return upTo("*/", from + 2)
     let depth = 0
@@ -226,92 +226,131 @@ export function blank(text: string, spans: Span[]): string {
   return out + text.slice(last)
 }
 
+const LINE_COMMENT: Partial<Record<Family, string>> = { c: "//", nested: "//", dash: "--" }
+
 const RAW = new Set(["script", "style", "textarea", "title"])
 
 /** Where a tag ends. A `>` inside a quoted attribute does not end it. */
 function tagEnd(text: string, from: number): number {
-  for (let i = from; i < text.length; i++) {
-    if (text[i] === ">") return i + 1
-    if ((text[i] === '"' || text[i] === "'") && /=\s*$/.test(text.slice(Math.max(from, i - 20), i))) {
-      const close = text.indexOf(text[i]!, i + 1)
-      if (close === -1) return text.length
-      i = close
-    }
+  let i = from
+  while (i < text.length && text[i] !== ">") {
+    const opens = (text[i] === '"' || text[i] === "'") && /=\s*$/.test(text.slice(Math.max(from, i - 20), i))
+    const close = opens ? text.indexOf(text[i]!, i + 1) : i
+    if (close === -1) return text.length
+    i = close + 1
   }
-  return text.length
+  return Math.min(i + 1, text.length)
 }
 
+/** The start of a here-document. Ruby's has to be in capitals, or `list <<item` would look like one. */
+const HEREDOC = { shell: /^<<-?\s*(["']?)([A-Za-z_]\w*)\1/, other: /^<<[~-]?(["']?)([A-Z_]\w*)\1/ }
+
 /**
- * Languages where `#` starts a comment. Quotes are followed across lines, because a
+ * Reads languages where `#` starts a comment. Quotes are followed across lines, because a
  * line of a string can start with `#`. When they do not add up at the end, the reading
  * was wrong somewhere, and only lines that are plainly comments are taken for them.
  */
-function hashed(text: string, shell: boolean): Lexed {
-  const careful = hashScan(text, shell, true)
-  return careful ?? hashScan(text, shell, false)!
+class HashReader {
+  private readonly zones: Uint8Array
+  private readonly comments: Span[] = []
+  /** Open double quotes and parentheses. `"$(echo "x")"` nests one inside the other. */
+  private readonly open: ('"' | ")")[] = []
+  private readonly heredocs: string[] = []
+  private at = 0
+
+  private constructor(
+    private readonly text: string,
+    private readonly shell: boolean,
+    private readonly quotes: boolean,
+  ) {
+    this.zones = new Uint8Array(text.length)
+  }
+
+  static read(text: string, shell: boolean): Lexed {
+    return new HashReader(text, shell, true).read() ?? new HashReader(text, shell, false).read()!
+  }
+
+  private read(): Lexed | undefined {
+    while (this.at < this.text.length) if (!this.step()) return undefined
+    return this.quotes && this.open.includes('"') ? undefined : { zones: this.zones, comments: this.comments }
+  }
+
+  /** Returns false once the quotes cannot be right. */
+  private step(): boolean {
+    const ch = this.text[this.at]!
+    if (this.open.at(-1) === '"') this.inQuotes(ch)
+    else if (ch === "\n" && this.heredocs.length > 0) this.heredoc(this.heredocs.shift()!)
+    else if (ch === "\\") this.at += 2
+    else if (ch === "#") this.hash()
+    else if (ch === "'" && this.quotes) return this.single()
+    else if (ch === '"' && this.quotes) {
+      this.open.push('"')
+      this.string(1)
+    } else this.code(ch)
+    return true
+  }
+
+  private string(length: number): void {
+    this.zones.fill(STRING, this.at, this.at + length)
+    this.at += length
+  }
+
+  private inQuotes(ch: string): void {
+    if (ch === '"') this.open.pop()
+    const command = this.shell && this.text.startsWith("$(", this.at)
+    if (command) this.open.push(")")
+    this.string(command || ch === "\\" ? 2 : 1)
+  }
+
+  private single(): boolean {
+    const escapes = !this.shell || this.text[this.at - 1] === "$"
+    const whole = escapes ? /'(?:\\[\s\S]|[^'\\])*'/y : /'[^']*'/y
+    whole.lastIndex = this.at
+    const found = whole.exec(this.text)
+    if (found) this.string(found[0].length)
+    return found !== null
+  }
+
+  private hash(): void {
+    const { text, at } = this
+    const before = text[at - 1] ?? "\n"
+    const next = text.indexOf("\n", at)
+    const end = next === -1 ? text.length : next
+    const alone = text.slice(text.lastIndexOf("\n", at - 1) + 1, at).trim() === "" || at === 0
+    if (alone || (this.quotes && this.shell && /[\s;]/.test(before))) {
+      this.comments.push({ start: at, end })
+      this.zones.fill(COMMENT, at, end)
+      this.at = end
+    } else if (!this.shell && /\s/.test(before) && text[at + 1] !== "{") {
+      // Probably a comment, but a regular expression or a word list can hold this too. It stays, and is not read for quotes.
+      this.at = end
+    } else this.at++
+  }
+
+  /** The whole text between here and the closing word is a string. */
+  private heredoc(word: string): void {
+    this.at++
+    const close = closing(word).exec(this.text.slice(this.at))
+    if (close) this.string(close.index)
+    this.at += close?.[0].length ?? 0
+  }
+
+  private code(ch: string): void {
+    if (this.shell && ch === "(") this.open.push(")")
+    if (this.shell && ch === ")" && this.open.at(-1) === ")") this.open.pop()
+    this.at += ch === "<" ? this.redirect() : 1
+  }
+
+  private redirect(): number {
+    const { text, at } = this
+    const start = (this.shell ? HEREDOC.shell : HEREDOC.other).exec(text.slice(at, at + 80))
+    if (!start || text[at - 1] === "<" || !closing(start[2]!).test(text.slice(at))) return 1
+    this.heredocs.push(start[2]!)
+    return start[0].length
+  }
 }
 
-function hashScan(text: string, shell: boolean, quotes: boolean): Lexed | undefined {
-  const zones = new Uint8Array(text.length)
-  const comments: Span[] = []
-  // Open double quotes and parentheses. `"$(echo "x")"` nests one inside the other.
-  const open: ('"' | ")")[] = []
-  const heredocs: string[] = []
-  const startsLine = (at: number) => /(^|\n)[ \t]*$/.test(text.slice(Math.max(0, text.lastIndexOf("\n", at - 1)), at))
-  let i = 0
-  while (i < text.length) {
-    const ch = text[i]!
-    if (ch === "\n" && heredocs.length > 0 && open.at(-1) !== '"') {
-      const word = heredocs.shift()!
-      const close = new RegExp(String.raw`^[ \t]*${word}[ \t]*$`, "m").exec(text.slice(i + 1))
-      const end = close ? i + 1 + close.index : i + 1
-      zones.fill(STRING, i + 1, end)
-      i = close ? end + close[0].length : end
-    } else if (open.at(-1) === '"') {
-      zones[i] = STRING
-      if (ch === "\\") zones[++i] = STRING
-      else if (ch === '"') open.pop()
-      else if (shell && ch === "$" && text[i + 1] === "(") {
-        zones[++i] = STRING
-        open.push(")")
-      }
-      i++
-    } else if (ch === "\\") i += 2
-    else if (ch === "#" && (startsLine(i) || (quotes && shell && /[\s;]/.test(text[i - 1]!)))) {
-      const end = text.indexOf("\n", i)
-      comments.push({ start: i, end: end === -1 ? text.length : end })
-      i = end === -1 ? text.length : end
-      zones.fill(COMMENT, comments.at(-1)!.start, i)
-    } else if (ch === "#" && !shell && /\s/.test(text[i - 1] ?? "") && text[i + 1] !== "{") {
-      // Probably a comment, but a regular expression or a word list can hold this too. It stays, and is not read for quotes.
-      const end = text.indexOf("\n", i)
-      i = end === -1 ? text.length : end
-    } else if (quotes && ch === "'") {
-      let end = i + 1
-      while (end < text.length && text[end] !== "'")
-        end += text[end] === "\\" && (!shell || text[i - 1] === "$") ? 2 : 1
-      if (end >= text.length) return undefined
-      zones.fill(STRING, i, end + 1)
-      i = end + 1
-    } else if (quotes && ch === '"') {
-      zones[i++] = STRING
-      open.push('"')
-    } else {
-      if (shell && ch === "(") open.push(")")
-      else if (shell && ch === ")" && open.at(-1) === ")") open.pop()
-      else if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
-        const word = (shell ? /^<<-?\s*["']?([A-Za-z_]\w*)/ : /^<<[~-]?["']?([A-Z_]\w*)/).exec(text.slice(i, i + 80))
-        if (word && new RegExp(String.raw`^[ \t]*${word[1]}[ \t]*$`, "m").test(text.slice(i))) {
-          heredocs.push(word[1]!)
-          i += word[0].length + (/["']/.test(word[0]) ? 1 : 0)
-          continue
-        }
-      }
-      i++
-    }
-  }
-  return quotes && open.includes('"') ? undefined : { zones, comments }
-}
+const closing = (word: string) => new RegExp(String.raw`^[ \t]*${word}[ \t]*$`, "m")
 
 const BEFORE_REGEX = new Set([
   "return",

@@ -92,7 +92,8 @@ export function openRawTerminal(onKey: (key: Key) => void, onResize: () => void)
     clearTimeout(held)
     const text = pending + decoder.decode(data, { stream: true })
     // Escape on its own is a key, and it is also how most other keys begin. Time tells them apart.
-    const start = /\x1bO?$/.exec(text)?.index ?? text.length
+    const cut = ["\x1b", "\x1bO"].find((half) => text.endsWith(half))?.length ?? 0
+    const start = text.length - cut
     feed(text.slice(0, start))
     pending += text.slice(start)
     if (start < text.length && pending.length <= 2) held = setTimeout(() => feed(pending), 40)

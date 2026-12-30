@@ -76,9 +76,8 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   /** Takes an accusation from a seat. Ones about planted defects are ticked off and never reach the docket. */
   const hear = (by: string, planted: Planted[]) => async (accusation: Accusation) => {
     const { file, lines } = accusation
-    const original = await Bun.file(join(ctx.root, file))
-      .text()
-      .catch(() => undefined)
+    // A path from a model is only read here when it is one of the project's own.
+    const original = tree.files.some((f) => f.path === file) ? await Bun.file(join(ctx.root, file)).text() : undefined
     // Judge the quote by the copy this seat was reading, or a refusal would give the planted lines away.
     const refused = objection(accusation, original && withDefects(file, original, planted))
     if (refused) return { content: `Not recorded. ${refused.reason}`, failed: true }

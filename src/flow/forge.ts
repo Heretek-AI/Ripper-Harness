@@ -313,18 +313,19 @@ async function judge(
       const now = await survey(bench.dir, await bench.files(new Set(paths)))
       const anew = await testCommand(now, ctx.settings.test)
       const run = anew?.(path)
-      if (!anew || !run)
-        return void gate(`new test ${path}`, false, "Nothing here can run it. Write it for the project's own runner.")
+      if (!anew || !run) {
+        gate(`new test ${path}`, false, "Nothing here can run it. Write it for the project's own runner.")
+        return
+      }
       const onOld = await old()
       await onOld.write(path, changes.get(path)!)
       const before = await onOld.run(run, 120_000)
       await onOld.dispose()
-      if (before.exit === 0)
-        return void gate(
-          `new test ${path}`,
-          false,
-          "It passes on the old code too, so it does not test your change. Delete it or make it bite.",
-        )
+      if (before.exit === 0) {
+        const vain = "It passes on the old code too, so it does not test your change. Delete it or make it bite."
+        gate(`new test ${path}`, false, vain)
+        return
+      }
       const [weighed] = await weighTests(now, {
         jail: ctx.jail,
         signal: ctx.signal,

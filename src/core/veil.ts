@@ -24,6 +24,17 @@ const PRAGMA =
 const SUPPRESSION =
   /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:@ts-|eslint|biome-|oxlint|prettier-|istanbul|c8 |v8 |nolint|noqa|pylint|pyright|mypy|ruff|fmt:|NOSONAR|nosec|shellcheck)[\w-]*/
 
+/** The checks it names are part of the switch. Words after them are not. */
+const NAMED = /^[=:\s]*[([]?[\w@/.=-]+(?:\s*,\s*[\w@/.=-]+)*[)\]]?(?=\s*(?:--|\/\/|\*\/|#|:\s|$))/
+/** These take a reason and nothing else. */
+const NAMELESS = /@ts-|NOSONAR/
+
+function switchOf(comment: string): string {
+  const kept = SUPPRESSION.exec(comment)?.[0]
+  if (!kept) return ""
+  return NAMELESS.test(kept) ? kept : kept + (NAMED.exec(comment.slice(kept.length))?.[0] ?? "")
+}
+
 export function veil(path: string, text: string): Veiled {
   const family = familyOf(path)
   if (!family) return { text, withheld: [] }
@@ -37,7 +48,7 @@ export function veil(path: string, text: string): Veiled {
   for (const { start, end } of comments) {
     const body = text.slice(start, end)
     if (PRAGMA.test(body)) continue
-    const kept = SUPPRESSION.exec(body)?.[0] ?? ""
+    const kept = switchOf(body)
     const close = kept ? (/(?:\*\/|--!?>)$/.exec(body)?.[0] ?? "") : ""
     const said = body.slice(kept.length, body.length - close.length)
     out += text.slice(last, start) + kept + said.replace(/[^\n\r]/g, " ") + close

@@ -51,10 +51,9 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
       const body = await Bun.file(join(tree.root, file))
         .text()
         .catch(() => "")
-      const quoted = veil(file, body)
-        .text.split("\n")
-        .slice(from - 1, to)
-        .join("\n")
+      const all = veil(file, body).text.split("\n")
+      if (to > all.length) return { text: said, backing: "rust", note: `${file} has only ${all.length} lines` }
+      const quoted = all.slice(from - 1, to).join("\n")
       const squash = (s: string) => s.replace(/\s+/g, "")
       const excerpt = squash(text(cite, "excerpt"))
       if (excerpt.length > 7 && squash(quoted).includes(excerpt))

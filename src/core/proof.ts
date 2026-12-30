@@ -162,28 +162,33 @@ function spread(text: string, family: Family, [from, to]: [number, number]): str
   if (family === "shell")
     for (const m of text.matchAll(/\$\{[^}\n]*\}/g)) zones.fill(STRING, m.index, m.index + m[0].length)
   const loose = family === "js" || family === "c" || family === "nested" || family === "python"
-  let out = ""
-  let line = 1
-  let indent = true
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!
-    const [before = "\n", after = "\n"] = [text[i - 1], text[i + 1]]
-    const inside = zones[i] === CODE && line >= from && line <= to
-    if (ch === "\n") {
-      line++
-      indent = true
-    } else if (ch !== " " && ch !== "\t") {
-      const equals = ch === "=" && !/[=<>!+\-*/%&|^:.?~]/.test(before) && !/[=>~]/.test(after)
-      if (inside && loose && !indent && (equals || ch === ")" || ch === "]")) out += " "
-      indent = false
-      if (inside && loose && (equals || ch === "(" || ch === "[") && !/\s/.test(after)) {
-        out += `${ch} `
-        continue
-      }
-    } else if (inside && !indent && !/[\s\\]/.test(before) && !/\s/.test(after)) out += ch
-    out += ch
-  }
+  let start = 0
+  return text
+    .split("\n")
+    .map((row, i) => {
+      const here = zones.subarray(start, start + row.length)
+      start += row.length + 1
+      return i + 1 < from || i + 1 > to ? row : respace(row, here, loose)
+    })
+    .join("\n")
+}
+
+function respace(row: string, zones: Uint8Array, loose: boolean): string {
+  const indent = /^[ \t]*/.exec(row)![0].length
+  let out = row.slice(0, indent)
+  for (let i = indent; i < row.length; i++) out += zones[i] === CODE ? widened(row, i, loose) : row[i]
   return out
+}
+
+function widened(row: string, i: number, loose: boolean): string {
+  const ch = row[i]!
+  const [before, after] = [row[i - 1] ?? " ", row[i + 1] ?? " "]
+  if (ch === " " || ch === "\t") return /[\s\\]/.test(before) || /\s/.test(after) ? ch : ch + ch
+  if (!loose) return ch
+  const equals = ch === "=" && !/[=<>!+\-*/%&|^:.?~]/.test(before) && !/[=>~]/.test(after)
+  const left = (equals || ch === ")" || ch === "]") && !/\s/.test(before) ? " " : ""
+  const right = (equals || ch === "(" || ch === "[") && !/\s/.test(after) ? " " : ""
+  return left + ch + right
 }
 
 /** Data has no code in it, but the formats that programs read allow other spacing too. */

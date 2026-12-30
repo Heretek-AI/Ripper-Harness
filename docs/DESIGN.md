@@ -38,7 +38,7 @@ An instruction competes with the story. So every rule below is something the har
 
 ### Blinding
 
-`src/core/veil.ts` blanks comments in place, so line numbers stay true. Comments that change the program, such as `//go:build`, stay. So does the fact that a check was switched off: `// eslint-disable-line -- reviewed by security` becomes `// eslint-disable-line`, and the excuse joins the other statements. Tests, documents and history are never copied. Dependencies are mounted from the real tree and are not blinded.
+`src/core/veil.ts` blanks comments in place, so line numbers stay true. Comments that change the program, such as `//go:build`, stay. So does the fact that a check was switched off: `// eslint-disable-line no-eval -- reviewed by security` becomes `// eslint-disable-line no-eval`, and the excuse joins the other statements. Tests, documents and history are never copied. Dependencies are mounted from the real tree and are not blinded.
 
 ### Salt
 

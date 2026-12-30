@@ -141,6 +141,7 @@ const PAGES: [path: string, text: string, left: string][] = [
   ["bell.rs", "/* a /* b */ safe */ ring();", "ring();"],
   ["bell.sh", "ring 'a\n# data' # tested", "ring 'a\n# data'"],
   ["bell.ts", "const n = of / 2 // checked", "const n = of / 2"],
+  ["bell.js", "ring() // eslint-disable-line no-eval -- audited", "ring() // eslint-disable-line no-eval"],
 ]
 
 test.each(PAGES)("%s hides no code in a comment, and no comment in code", (path, page, left) => {
