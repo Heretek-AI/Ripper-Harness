@@ -10,6 +10,7 @@ import { CODE, familyOf, lex } from "../core/lex.ts"
 import { type Piece, piecesOf } from "../core/outline.ts"
 import { type Promised, promisesOf, weightOf } from "../core/promises.ts"
 import { PRODUCT, pathsOf, type Tree } from "../core/tree.ts"
+import { inTurn } from "../core/turns.ts"
 import { CLERK_OF_PROMISES, gatekeeper, OATHBREAKER } from "../seats/prompts.ts"
 import { integer, runSeat, type SeatTool, text } from "../seats/run.ts"
 import { accuse, list, look, rest, run, search } from "../seats/tools.ts"
@@ -68,28 +69,70 @@ interface Sheaf {
   promises: Promised[]
 }
 
-/** The sentences that are worth a clerk's time. Those without a binding word are mostly talk, so they have to fit in with the rest. */
-export function heardOf(all: Promised[], scope: string[]): Promised[] {
+/** How much a sentence binds, and then whether it is about the code on trial. */
+function rankIn(scope: string[]): (said: Promised) => number {
   const vocabulary = wordsOf(scope)
   const concerns = (said: Promised) =>
     (said.text.toLowerCase().match(/[a-z]{4,}/g) ?? []).some((w) => vocabulary.has(w))
-  const rank = (said: Promised) => weightOf(said.text) * 2 + Number(concerns(said))
-  const binding = all.filter((said) => weightOf(said.text) > 0).length
-  const room = Math.min(MOST_SENTENCES, Math.max(SENTENCES_EACH, binding))
-  const heard = new Set(all.toSorted((a, b) => rank(b) - rank(a)).slice(0, room))
-  return all.filter((said) => heard.has(said))
+  return (said) => weightOf(said.text) * 2 + Number(concerns(said))
+}
+
+/** The highest ranking, in the order in which they stood, so that what was said together stays together. */
+function best(sentences: Promised[], rank: (said: Promised) => number, most: number): Promised[] {
+  const kept = new Set(sentences.toSorted((a, b) => rank(b) - rank(a)).slice(0, most))
+  return sentences.filter((said) => kept.has(said))
 }
 
 /**
- * Finds what the project promises. Code collects the sentences and a clerk picks from them by number, so nobody can
- * put words into the project's mouth.
+ * What the project orders its agents to do or leave, and what else it says. Every order is tried and no clerk is asked
+ * about it: an order that nothing enforces reads like advice, so a clerk passes over the very ones that are broken.
  */
-export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], most: number): Promise<Errands> {
-  if (most === 0) return { errands: [], left: 0 }
+export function promisesIn(all: Promised[], tree: Tree, scope: string[]): { orders: Promised[]; claims: Promised[] } {
+  const prompts = new Set(pathsOf(tree, "prompt"))
+  const ordered = Object.groupBy(all, ({ file }) => (prompts.has(file) ? "orders" : "claims"))
+  const { claims = [] } = ordered
+  const binding = claims.filter((said) => weightOf(said.text) > 0).length
+  // Claims without a binding word are mostly talk, so they are only heard where one clerk can take them as well.
+  const room = Math.min(MOST_SENTENCES, Math.max(SENTENCES_EACH, binding))
+  return {
+    orders: (ordered.orders ?? []).filter((said) => weightOf(said.text) > 0),
+    claims: best(claims, rankIn(scope), room),
+  }
+}
+
+/**
+ * Finds what the project promises. Code collects the sentences, and a clerk picks by number from what is not an order,
+ * so nobody can put words into the project's mouth.
+ */
+export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[]): Promise<Errands> {
   const all = await promisesOf(tree, (path) => scope.includes(path))
-  const sentences = heardOf(all, scope)
-  if (sentences.length === 0) return { errands: [], left: 0 }
-  const batches = batchesOf(tree, sentences, most)
+  const { orders, claims } = promisesIn(all, tree, scope)
+  const mostOrders = ctx.settings.orders
+  const { picked, left } = await pickedFrom(claims, ctx, tree, scope)
+  const lists = [best(orders, rankIn(scope), mostOrders), picked]
+  // What the budget does not reach is then a little of both.
+  const errands = inTurn(lists.map((own) => chunks(own, PROMISES_EACH))).map(
+    (own, i): Errand => ({
+      seat: `P${String(i + 1).padStart(2, "0")} oathbreaker`,
+      role: "oathbreaker",
+      duties: own.map((promise) => ({ kind: "promise", ...promise, ruling: "open" })),
+      brief: (duties) =>
+        `Promises:\n${duties.map((d, n) => `${n + 1}. ${d.text}\n   (${d.file}${d.under && `, under "${d.under}"`})`).join("\n")}`,
+      planted: [],
+    }),
+  )
+  return { errands, left: left + Math.max(0, orders.length - mostOrders) }
+}
+
+/** What the clerks pick, the gravest first, and how many of their picks were over the limit. */
+async function pickedFrom(
+  claims: Promised[],
+  ctx: RunContext,
+  tree: Tree,
+  scope: string[],
+): Promise<{ picked: Promised[]; left: number }> {
+  const most = ctx.settings.promises
+  const batches = most > 0 ? batchesOf(tree, claims, most) : []
   const sheaves: Sheaf[][] = batches.map(() => [])
   await inBatches([...batches.entries()], ctx.settings.parallel, async ([i, { own, quota }]) => {
     if (ctx.signal.aborted || ctx.budget.gone) return
@@ -106,41 +149,40 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
       sheaves[i] = [{ gravity: 1, promises: strictest }]
     }
   })
-  // The clerks take turns, so one who files a lot or files first cannot crowd out what another picked.
-  const chosen = GRAVITIES.flatMap((_, gravity) => {
-    const piles = sheaves.map((own) => own.filter((s) => s.gravity === gravity).flatMap((s) => s.promises))
-    const highest = Math.max(...piles.map((pile) => pile.length))
-    return Array.from({ length: highest }, (_, i) => piles.flatMap((pile) => pile.slice(i, i + 1))).flat()
-  })
-  const errands = chunks(chosen.slice(0, most), PROMISES_EACH).map(
-    (own, i): Errand => ({
-      seat: `P${String(i + 1).padStart(2, "0")} oathbreaker`,
-      role: "oathbreaker",
-      duties: own.map((promise) => ({ kind: "promise", ...promise, ruling: "open" })),
-      brief: (duties) =>
-        `Promises:\n${duties.map((d, n) => `${n + 1}. ${d.text}\n   (${d.file}${d.under && `, under "${d.under}"`})`).join("\n")}`,
-      planted: [],
-    }),
+  // A clerk can file more than he may, or call everything grave, so documents and tests take turns here as well.
+  const voices = Map.groupBy(batches.keys(), (i) => batches[i]!.voice)
+  const filed = [...voices.values()].map((clerks) =>
+    GRAVITIES.flatMap((_, gravity) =>
+      inTurn(clerks.map((i) => sheaves[i]!.filter((s) => s.gravity === gravity).flatMap((s) => s.promises))),
+    ),
   )
-  return { errands, left: Math.max(0, chosen.length - most) }
+  const chosen = new Set(inTurn(filed).slice(0, most))
+  const picked = sheaves
+    .flat()
+    .toSorted((a, b) => a.gravity - b.gravity)
+    .flatMap((s) => s.promises.filter((said) => chosen.has(said)))
+  return { picked, left: filed.flat().length - picked.length }
 }
 
 /**
- * What each clerk reads, and how much he may pick. Documents, instructions to agents and names of tests get equal
- * shares: a project can have more test names than anything else, and those are the promises somebody already tried.
+ * What each clerk reads, and how much he may pick. Documents and names of tests get equal shares: a project can have
+ * more test names than anything else, and those are the promises somebody already tried.
  */
-function batchesOf(tree: Tree, sentences: Promised[], most: number): { own: Promised[]; quota: number }[] {
-  const kinds = new Map(tree.files.map((f) => [f.path, f.kind]))
-  const voice = ({ file }: Promised) => (kinds.get(file) === "config" ? "word" : kinds.get(file))
-  const voices = [...Map.groupBy(sentences, voice).values()].sort((a, b) => a.length - b.length)
+function batchesOf(
+  tree: Tree,
+  sentences: Promised[],
+  most: number,
+): { voice: number; own: Promised[]; quota: number }[] {
+  const tests = new Set(pathsOf(tree, "test"))
+  const voices = [...Map.groupBy(sentences, ({ file }) => tests.has(file)).values()].sort((a, b) => a.length - b.length)
   let room = most
-  return voices.flatMap((said, i) => {
-    // What a short list leaves over goes to the longer ones.
-    const share = Math.min(said.length, room / (voices.length - i))
+  return voices.flatMap((said, voice) => {
+    // What a short list leaves over goes to the longer one.
+    const share = Math.min(said.length, room / (voices.length - voice))
     room -= share
     const parts = chunks(said, SENTENCES_EACH)
     const spare = voices.length + parts.length > 2 ? SPARE : 1
-    return parts.map((own) => ({ own, quota: Math.ceil((share / parts.length) * spare) }))
+    return parts.map((own) => ({ voice, own, quota: Math.ceil((share / parts.length) * spare) }))
   })
 }
 

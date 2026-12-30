@@ -1,16 +1,15 @@
 // Which known defects the promise list and the doors put in front of a reviewer:
 //
-//   bun trials/teamwork-fa59b71/reach.ts <clone>            without a model
+//   bun trials/teamwork-fa59b71/reach.ts <clone>            by the orders to agents and the doors, without a model
 //   bun trials/teamwork-fa59b71/reach.ts <clone> --clerk [picks.json]
-//                                                           with the clerk picking the promises, which costs a little
+//                                                           and with what a clerk picks besides, which costs a little
 //
 // It says what a reviewer is asked about, and nothing about what he will find. Which sentence a defect breaks was
 // judged by hand, and only a sentence that says the opposite of what happens counts.
 import { loadSettings, modelFor } from "../../src/config.ts"
-import { promisesOf } from "../../src/core/promises.ts"
 import { pathsOf, survey } from "../../src/core/tree.ts"
 import type { RunContext } from "../../src/flow/context.ts"
-import { doorErrands, heardOf, oathErrands } from "../../src/flow/duties.ts"
+import { doorErrands, oathErrands } from "../../src/flow/duties.ts"
 import { plainLog } from "../../src/plain.ts"
 import { Budget } from "../../src/seats/run.ts"
 import { checkout } from "./checkout.ts"
@@ -69,7 +68,7 @@ const tree = await survey(root)
 const scope = pathsOf(tree, "source")
 /** Clerks that the model left alone. Their share is filled with the strictest sentences, and those say nothing about the clerk. */
 const lost: string[] = []
-const settings = { ...(await loadSettings(root)), salt: 0 }
+const settings = { ...(await loadSettings(root)), salt: 0, ...(flag !== "--clerk" && { promises: 0 }) }
 const budget = new Budget(settings.tokens, settings.prices, settings.spend)
 const log = plainLog((line) => process.stderr.write(`${line}\n`), false, true)
 const ctx: RunContext = {
@@ -85,9 +84,10 @@ const ctx: RunContext = {
   },
 }
 
-const heard = heardOf(await promisesOf(tree), scope)
-const { errands } = flag === "--clerk" ? await oathErrands(ctx, tree, scope, settings.promises) : { errands: [] }
-const sentences = flag === "--clerk" ? errands.flatMap((errand) => errand.duties) : heard
+const { errands } = await oathErrands(ctx, tree, scope)
+const sentences = errands.flatMap((errand) => errand.duties)
+// A clerk whose turn never came says nothing at all.
+if (budget.gone) lost.push(budget.why)
 if (lost.length > 0) {
   console.error(`Nothing was measured. ${lost.join("\n")}`)
   process.exit(1)
@@ -123,8 +123,8 @@ for (const { id } of KEY) {
 console.log(
   [
     `\n${by.door + by.promise} of ${KEY.length} are in front of a reviewer:`,
-    `${by.door} by a door, whatever the clerk picks, and ${by.promise} only by a promise, through ${told.size} sentences.`,
-    `${sentences.length} sentences, ${doors.length} seats at the doors.`,
+    `${by.door} by a door and ${by.promise} only by a promise, through ${told.size} sentences.`,
+    `${sentences.length} sentences for ${errands.length} seats, ${doors.length} seats at the doors.`,
   ].join(" "),
 )
 // The picks themselves, so that the count can be checked by hand.

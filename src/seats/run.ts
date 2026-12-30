@@ -27,8 +27,8 @@ const STRIKES = 6
 export class Budget {
   spent = 0
   dollars = 0
-  /** Seats in a row that ended because the model could not be reached. */
-  private strikes = 0
+  /** Seats in a row that ended because their model could not be reached, by model: another one may be well. */
+  private readonly strikes = new Map<string, number>()
   readonly bills = new Map<SeatName, Bill>()
   constructor(
     readonly limit: number,
@@ -37,7 +37,7 @@ export class Budget {
   ) {}
   add(usage: Usage, role: SeatName, { id, effort }: Model): void {
     // Cached input is billed at a fraction, so it counts for a tenth.
-    this.strikes = 0
+    this.strikes.delete(id)
     this.spent += usage.input + usage.output + usage.cached / 10
     const price = this.prices[id]
     const cost =
@@ -52,19 +52,20 @@ export class Budget {
     if (cost !== undefined) bill.cost = (bill.cost ?? 0) + cost
     this.bills.set(role, bill)
   }
-  /** A seat was lost to the model. When all of them are, going on would only make a report about nothing. */
-  strike(): void {
-    this.strikes++
+  /** A seat was lost to its model. */
+  strike({ id }: Model): void {
+    this.strikes.set(id, (this.strikes.get(id) ?? 0) + 1)
   }
-  private get cutOff(): boolean {
-    return this.strikes >= STRIKES
+  /** Why a model is not worth another call, if it is not. */
+  deaf({ id }: Model): string | undefined {
+    const strikes = this.strikes.get(id) ?? 0
+    return strikes >= STRIKES ? `${id} failed ${strikes} seats in a row` : undefined
   }
   get gone(): boolean {
-    return this.spent >= this.limit || this.dollars >= this.spend || this.cutOff
+    return this.spent >= this.limit || this.dollars >= this.spend
   }
   /** Which limit it was. */
   get why(): string {
-    if (this.cutOff) return `the model failed ${this.strikes} seats in a row`
     return this.dollars >= this.spend ? `the limit of $${this.spend} is reached` : "the token budget ran out"
   }
 }
@@ -105,6 +106,8 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   let nudges = 0
   try {
     if (budget.gone) return finish("spent", budget.why)
+    const deaf = budget.deaf(model)
+    if (deaf) return finish("failed", deaf)
     let turn: Turn = await conversation.say(
       `${options.brief}\n\nYou have ${maxTurns} turns. One turn can hold several tool calls.`,
     )
@@ -162,7 +165,7 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   } catch (error) {
     if (signal.aborted) return finish("failed", "stopped")
     if (error instanceof ModelError) {
-      budget.strike()
+      budget.strike(model)
       return finish("failed", error.message)
     }
     throw error

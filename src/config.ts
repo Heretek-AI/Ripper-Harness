@@ -62,7 +62,9 @@ export interface Settings {
   salt: number
   /** Whether readers are told that defects were planted. */
   forewarn: boolean
-  /** Promises that are tried in one audit, the gravest first. */
+  /** Sentences from the instructions to agents that are tried in one audit, the strictest first. */
+  orders: number
+  /** Promises that are tried besides, as picked by a clerk from documents and names of tests, the gravest first. */
   promises: number
   /** Doors that are tried in one audit, the odd ones out first. */
   doors: number
@@ -91,7 +93,8 @@ const DEFAULTS: Settings = {
   parallel: 4,
   salt: 2,
   forewarn: true,
-  promises: 160,
+  orders: 400,
+  promises: 120,
   doors: 60,
   theme: 8,
   lot: 900,
@@ -120,6 +123,7 @@ export async function loadSettings(root: string): Promise<Settings> {
     ["parallel", 1],
     ["lot", 1],
     ["salt", 0],
+    ["orders", 0],
     ["promises", 0],
     ["doors", 0],
     ["theme", 1],

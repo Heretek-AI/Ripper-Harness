@@ -9,6 +9,7 @@ import { cutLots } from "../core/lots.ts"
 import { fire, saidOnly, shown } from "../core/probe.ts"
 import { applyCure, prove, type Raise, type Verdict } from "../core/proof.ts"
 import { PRODUCT, pathsOf, type Tree } from "../core/tree.ts"
+import { inTurn } from "../core/turns.ts"
 import { PROSECUTOR } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { look, prove as proveTool, run, search } from "../seats/tools.ts"
@@ -69,12 +70,6 @@ async function themesOf(tree: Tree, findings: Finding[], lot: number): Promise<(
     themes.find(({ files }) => files.some((f) => f.path === file && lines[0] >= f.from && lines[0] < f.from + f.lines))
       ?.id ?? file
 }
-
-/** The first of each, then the second of each, and so on. */
-const inTurn = <T>(queues: T[][]): T[] =>
-  Array.from({ length: Math.max(0, ...queues.map((q) => q.length)) }, (_, i) =>
-    queues.flatMap((q) => q.slice(i, i + 1)),
-  ).flat()
 
 /** Proven findings in the same file, the closest first. */
 const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding): Finding[] =>

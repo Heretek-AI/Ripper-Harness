@@ -4,7 +4,7 @@ import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, planted, showing } from "../src/demo/script.ts"
 import { audit } from "../src/flow/audit.ts"
 import type { Script } from "../src/model/scripted.ts"
-import { ModelError } from "../src/model/types.ts"
+import { type Model, ModelError } from "../src/model/types.ts"
 import { stand } from "./reliquary.ts"
 
 test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
@@ -80,39 +80,59 @@ test("silence is worthless from readers who missed what was planted, and refused
   expect(tiny.reckoning.lotsRead).toBe(0)
 })
 
-test("the limit on promises is shared fairly, and what it leaves out is counted", async () => {
+test("orders to agents are tried whatever the clerk picks, and the rest shares a limit fairly", async () => {
   const idle: Script = function* () {
     yield { calls: [{ name: "rest", input: { summary: "" } }] }
   }
   let offered = 0
+  const briefs: string[] = []
   const greedy: Script = function* (brief) {
+    briefs.push(brief)
     const numbers = [...brief.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]))
     offered += numbers.length
-    yield { calls: [{ name: "file", input: { groups: [{ about: "all", gravity: "high", numbers }] } }] }
+    const gravity = brief.includes("test/many.test.ts") ? "high" : "low"
+    yield { calls: [{ name: "file", input: { groups: [{ about: "all", gravity, numbers }] } }] }
   }
   await using s = await stand({ hunter: idle, confronter: idle, oathbreaker: idle, gatekeeper: idle, clerk: greedy })
   const names = Array.from({ length: 60 }, (_, i) => `test("toll ${i} is never charged twice", () => {})`)
   await s.write("test/many.test.ts", ['import "../src/toll.ts"', ...names].join("\n"))
-  s.settings.promises = 8
+  const orders = ["Never lend a relic to a pilgrim.", "Do not and never strike a name without the keeper."]
+  await s.write("agents/porter.md", `---\ndescription: Porter\n---\n\n${orders.join("\n\n")}\n`)
+  Object.assign(s.settings, { promises: 8, orders: 1 })
   const { reckoning, duties } = await audit(s)
-  expect(reckoning.promises).toMatchObject({ total: 8, left: offered - 8 })
+  expect(reckoning.promises).toMatchObject({ total: 9, left: offered - 8 + 1 })
+  // The one that binds more, and no clerk was asked about either.
+  expect(duties.filter((d) => d.file === "agents/porter.md").map((d) => d.text)).toEqual([orders[1]!])
+  for (const order of orders) expect(briefs.join("\n")).not.toContain(order)
   const tests = duties.filter((d) => d.kind === "promise" && d.file.startsWith("test/"))
-  expect(tests.length).toBeWithin(1, 5)
+  expect(tests).toHaveLength(4)
 })
 
-test("an audit gives up when the model is gone, and says so", async () => {
-  await using s = await stand()
-  s.model = () => ({
+test("a model that is gone is given up, and says so, and another one goes on", async () => {
+  const gone: Model = {
     id: "test/gone",
     open: () => {
       const say = () => Promise.reject(new ModelError("test/gone", "HTTP 521"))
       return { say, answer: say }
     },
-  })
+  }
+  await using s = await stand()
+  s.model = () => gone
   s.settings.parallel = 1
   expect((await audit(s)).reckoning.verdict).toBe("blind")
   expect(s.events.filter((e) => e.type === "seat" && e.note === "test/gone: HTTP 521")).toHaveLength(6)
-  expect(s.budget.why).toContain("6 seats in a row")
+  expect(s.events).toContainEqual(expect.objectContaining({ note: "test/gone failed 6 seats in a row" }))
+
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using t = await stand({ oathbreaker: idle, gatekeeper: idle })
+  const { model } = t
+  t.model = (seat) => (seat === "hunter" || seat === "confronter" ? gone : model(seat))
+  Object.assign(t.settings, { parallel: 1, lot: 40 })
+  await audit(t)
+  expect(t.events).toContainEqual(expect.objectContaining({ note: "test/gone failed 6 seats in a row" }))
+  expect([...t.budget.bills.keys()].sort()).toEqual(["clerk", "gatekeeper", "oathbreaker"])
 })
 
 test("silence from readers who found what was planted is a clean verdict", async () => {

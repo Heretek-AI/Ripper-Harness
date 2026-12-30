@@ -34,7 +34,7 @@ The demo is a small project whose README, comments, tests and handoff note all s
 
 **Then the story gets its day in court.** What the comments, tests and documents said is brought back as a list of statements to disprove. A comment that contradicts the code is either a bug or a lie, and both are worth knowing.
 
-**Missing checks are hunted by name.** Code gathers what the project promises — from its documents, agent instructions and test names — and a clerk picks the sentences that code could break. Another seat (`oathbreaker`) tries to break each on blinded code. A fourth (`gatekeeper`) stands at every entry point — tools, commands, routes and hooks — sees what sibling entry points check that this one does not, and asks who is let through.
+**Missing checks are hunted by name.** Code gathers what the project promises — from its documents, agent instructions and test names — and a clerk picks the sentences that code could break. What the project orders its agents to do is all tried, without a clerk: an order that nothing enforces is the kind that gets broken. Another seat (`oathbreaker`) tries to break each on blinded code. A fourth (`gatekeeper`) stands at every entry point — tools, commands, routes and hooks — sees what sibling entry points check that this one does not, and asks who is let through.
 
 **Memory rusts.** Nothing passes between sessions as prose. Ripper keeps questions, and the commands that answer them. When a file an answer depends on changes, the answer is withheld until the command has been run again.
 
@@ -89,7 +89,7 @@ An audit has three verdicts. `guilty` means something was proven. `clean` means 
 
 ## Settings
 
-Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper/config.json` with the same fields, except `providers`: a project you clone cannot send your key to somebody's server.
+Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper/config.json` with the same fields, except `providers`, `spend` and `prices`: a project you clone cannot send your key to somebody's server, or lift your limit.
 
 | Field | Default | |
 |---|---|---|
@@ -99,7 +99,8 @@ Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper
 | `lot` | `900` | Lines of code per reader. Smaller suits smaller models |
 | `salt` | `2` | Defects planted per reader |
 | `forewarn` | `true` | Tell readers that defects were planted |
-| `promises` | `160` | Promises tried in one audit, gravest first |
+| `orders` | `400` | Orders from agent instructions tried in one audit, strictest first |
+| `promises` | `120` | Promises tried besides, picked by a clerk from documents and test names, gravest first |
 | `doors` | `60` | Entry points tried in one audit, odd ones out first |
 | `theme` | `8` | Proven defects in one part before remaining charges there are set aside |
 | `test` | found by itself | Command that runs one test file, with `{file}` in it |

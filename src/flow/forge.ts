@@ -416,8 +416,8 @@ function sameWords(a: Receipt, b: Receipt): boolean {
   return words(a) !== "" && words(a) === words(b)
 }
 
-/** Promises that are tried on a change. A whole project is tried on many more. */
-const PROMISES = 24
+/** Orders, and as many other promises, that are tried on a change. A whole project is tried on many more. */
+const PROMISES = 12
 
 /** Audits only what changed, in a copy that has the change in it, by readers who are told nothing about it. */
 async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> {
@@ -431,7 +431,8 @@ async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> 
       await copyFile(join(ctx.root, path), join(dir, path))
     }
     await applyPatch(dir, forged.patch)
-    const settings = { ...ctx.settings, promises: Math.min(ctx.settings.promises, PROMISES) }
+    const { orders, promises } = ctx.settings
+    const settings = { ...ctx.settings, orders: Math.min(orders, PROMISES), promises: Math.min(promises, PROMISES) }
     return await audit({ ...ctx, settings, root: dir, modules: ctx.modules ?? ctx.root }, { scope: forged.files })
   } finally {
     await rm(dir, { recursive: true, force: true })

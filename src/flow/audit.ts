@@ -49,7 +49,18 @@ export interface AuditReport {
 }
 
 /** What two runs must have in common before their results can be compared. */
-const RECORDED = ["tokens", "spend", "parallel", "salt", "forewarn", "promises", "doors", "theme", "lot"] as const
+const RECORDED = [
+  "tokens",
+  "spend",
+  "parallel",
+  "salt",
+  "forewarn",
+  "orders",
+  "promises",
+  "doors",
+  "theme",
+  "lot",
+] as const
 
 export async function audit(ctx: RunContext, options: AuditOptions = {}): Promise<AuditReport> {
   const { emit, settings } = ctx
@@ -71,7 +82,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   let oaths: Errands = { errands: [], left: 0 }
   if (seated.includes("oathbreaker")) {
     emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
-    oaths = await oathErrands(ctx, tree, scope, settings.promises)
+    oaths = await oathErrands(ctx, tree, scope)
     await carryOut(ctx, tree, oaths.errands, docket)
   }
   let doors: Errands = { errands: [], left: 0 }
