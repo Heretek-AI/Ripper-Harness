@@ -63,6 +63,16 @@ bun trials/batch/match.ts <out.json> plain-1=<FINDINGS.md> ripper-1=<report.json
 
 Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
 
+## How the rule is counted
+
+Written on 2026-12-30 at 23:43 UTC. The first audit by Ripper had been matched, and the other two were still in their first stage.
+
+The rule: the reviewers have to find at least 10 of the 16 over three runs, or the second batch does not start. "Find" means that a charge was proven by running code, was not dropped or set aside, and names the defect in the eyes of both matching models. The three runs count together. A defect that is named only in part counts, and is marked.
+
+Three other numbers are reported next to it, and none of them can replace it: what the reviewers charged whether or not it was proven, what one matching model alone sees, and what could be proven of the charges that Ripper set aside untried.
+
+That last number flatters Ripper. [`prove-part.ts`](prove-part.ts) then tries only the charges that match a known defect, which nobody could pick out in code whose defects are unknown.
+
 ## Hidden bugs from later fixes
 
 [`later-fixes.py`](later-fixes.py) lists bugs in an old version of an open source project without asking a model. It takes each later fix, puts only the fix's test on the old code, and then the fix. The bug counts when the test fails before and passes after, and nothing else in those files breaks. The old versions are from just before 8 December 2026, when Muse Ember 1.1 came out, so the model cannot have learned the fixes.
