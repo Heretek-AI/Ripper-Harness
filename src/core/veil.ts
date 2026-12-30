@@ -3,7 +3,8 @@
 // An auditor that reads "// validated upstream" stops checking. The veil makes
 // sure it never reads it, and hands the removed text back as testimony so a
 // later stage can put each statement on trial.
-import { familyOf, lex } from "./lex.ts"
+import { blank, familyOf, lex } from "./lex.ts"
+import { sameProgram } from "./program.ts"
 
 export interface Testimony {
   file: string
@@ -26,7 +27,10 @@ const SUPPRESSION =
 export function veil(path: string, text: string): Veiled {
   const family = familyOf(path)
   if (!family) return { text, withheld: [] }
-  const { comments } = lex(text, family)
+  let { comments } = lex(text, family)
+  // A lexer can be fooled (JSX text holding `//`). Behaviour is the referee: what moves it was not a comment.
+  if (family === "js" && !sameProgram(path, text, blank(text, comments)))
+    comments = comments.filter((one) => sameProgram(path, text, blank(text, [one])))
   const withheld: Testimony[] = []
   let out = ""
   let last = 0
@@ -42,7 +46,6 @@ export function veil(path: string, text: string): Veiled {
     if (/\w{2}/.test(words)) withheld.push({ file: path, line: lineAt(text, start), text: words })
   }
   out += text.slice(last)
-  // A lexer can be fooled (JSX text holding `//`). Behaviour is the referee: if it moved, show the original.
   if (family === "js" && withheld.length > 0 && !sameProgram(path, text, out)) return { text, withheld: [] }
   return { text: out, withheld: mergeRuns(withheld) }
 }
@@ -64,19 +67,4 @@ function mergeRuns(items: Testimony[]): Testimony[] {
     } else merged.push({ ...item, until: item.line + item.text.split("\n").length - 1 })
   }
   return merged.map(({ file, line, text }) => ({ file, line, text: text.replace(/\s*\n\s*\*?\s*/g, " ") }))
-}
-
-function sameProgram(path: string, a: string, b: string): boolean {
-  const before = compile(path, a)
-  return before === undefined || before === compile(path, b)
-}
-
-/** The program a JS or TS file compiles to, or undefined when it does not parse. */
-export function compile(path: string, text: string): string | undefined {
-  const ext = path.slice(path.lastIndexOf(".") + 1).replace(/^[cm]/, "")
-  try {
-    return new Bun.Transpiler({ loader: ext as "ts", minifyWhitespace: true }).transformSync(text)
-  } catch {
-    return undefined
-  }
 }

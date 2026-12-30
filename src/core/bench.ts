@@ -4,9 +4,10 @@
 // missing from a bench cannot influence whoever works there: that is how the
 // auditors' tree comes to have no comments, tests, docs or history in it.
 import { existsSync, lstatSync } from "node:fs"
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, normalize, relative } from "node:path"
+import { familyOf } from "./lex.ts"
 import { type Sealed, seal, stateDir } from "./seal.ts"
 import { ARTIFACTS, sha } from "./tree.ts"
 
@@ -76,6 +77,8 @@ export class Bench {
     readonly dir: string,
     /** Hidden from commands, because its README would undo everything the bench removed. */
     private readonly origin: string,
+    /** Directories of installed dependencies, relative to the origin. */
+    private readonly modules: string[],
     private readonly jail: Jail | undefined,
     readonly print: string,
     private readonly signal: AbortSignal | undefined,
@@ -93,10 +96,19 @@ export class Bench {
       const bytes = await readFile(from)
       const text = options.rewrite && !bytes.includes(0) ? options.rewrite(path, bytes.toString("utf8")) : undefined
       const body = text ?? bytes
-      await writeFile(to, body)
+      await writeFile(to, body, { mode: (await stat(from)).mode & 0o777 })
       prints.push(`${path}\0${sha(typeof body === "string" ? Buffer.from(body) : body)}`)
     })
-    return new Bench(dir, options.modules ?? options.root, options.jail, sha(prints.sort().join("\n")), options.signal)
+    const origin = options.modules ?? options.root
+    // Vendored code that is part of the project was copied with it, and may be what is on trial.
+    const copied = (modules: string) => options.paths.some((path) => path.startsWith(`${modules}/`) && familyOf(path))
+    const modules = (await moduleDirs(origin)).filter((path) => !copied(path))
+    if (options.jail === "none")
+      for (const path of modules) {
+        await mkdir(dirname(join(dir, path)), { recursive: true })
+        await symlink(join(origin, path), join(dir, path)).catch(() => {})
+      }
+    return new Bench(dir, origin, modules, options.jail, sha(prints.sort().join("\n")), options.signal)
   }
 
   /**
@@ -159,17 +171,29 @@ export class Bench {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      // A group of its own, so that whatever the command started can be stopped with it. The sandbox does that by itself.
+      detached: this.jail === "none",
     })
+    const stop = () => {
+      if (this.jail === "bwrap") return proc.kill("SIGKILL")
+      try {
+        process.kill(-proc.pid, "SIGKILL")
+      } catch {
+        // Nobody is left in the group.
+      }
+    }
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
-      proc.kill("SIGKILL")
+      stop()
     }, limitMs)
-    const stop = () => proc.kill("SIGKILL")
     this.signal?.addEventListener("abort", stop)
-    const [stdout, stderr, exit] = await Promise.all([tail(proc.stdout), tail(proc.stderr), proc.exited])
+    const [out, err] = [tail(proc.stdout), tail(proc.stderr)]
+    const exit = await proc.exited
     clearTimeout(timer)
     this.signal?.removeEventListener("abort", stop)
+    stop()
+    const [stdout, stderr] = await Promise.all([out.settle(), err.settle()])
     this.signal?.throwIfAborted()
     const ms = Math.round(performance.now() - started)
     return seal({
@@ -190,9 +214,8 @@ export class Bench {
   /** A read-only machine with no network, no personal files and no original repository. */
   private async jailed(command: string): Promise<string[]> {
     const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-    const hidden = [...PRIVATE, dirname(this.dir), stateDir(), this.origin].filter(
-      (path) => existsSync(path) && !path.startsWith("/tmp"),
-    )
+    const secret = [dirname(this.dir), stateDir(), this.origin]
+    const hidden = [...PRIVATE, ...secret].filter((path) => existsSync(path) && !path.startsWith("/tmp"))
     const sockets = SOCKETS.filter((path) => existsSync(path) && !lstatSync(path).isSymbolicLink())
     for (const path of new Set([...hidden, ...sockets])) args.push("--tmpfs", path)
     // NixOS keeps its programs under /run.
@@ -200,14 +223,21 @@ export class Bench {
     const onPath = (process.env.PATH ?? "")
       .split(":")
       .map((dir) => (dir.endsWith("/bin") && !dir.endsWith(".local/bin") ? dirname(dir) : dir))
-    const underPrivate = (path: string) => PRIVATE.some((dir) => path.startsWith(`${dir}/`))
-    for (const path of new Set([...TOOLCHAINS, ...onPath].filter((dir) => underPrivate(dir) && !PRIVATE.includes(dir))))
-      if (existsSync(path)) args.push("--ro-bind", path, path)
+    const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`)
+    const shown = [...new Set([...TOOLCHAINS, ...onPath])].filter(
+      (path) =>
+        PRIVATE.some((dir) => within(path, dir)) &&
+        !PRIVATE.includes(path) &&
+        !secret.some((dir) => within(path, dir)) &&
+        existsSync(path),
+    )
+    for (const path of shown) args.push("--ro-bind", path, path)
+    // ~/go holds tools, and it can also hold the very project that is on trial.
+    for (const path of hidden) if (shown.some((dir) => within(path, dir))) args.push("--tmpfs", path)
     for (const path of ["credentials", "credentials.toml"].map((name) => join(homedir(), ".cargo", name)))
       if (existsSync(path)) args.push("--ro-bind", "/dev/null", path)
     args.push("--bind", this.dir, WORK)
-    for (const modules of await moduleDirs(this.origin))
-      args.push("--ro-bind", join(this.origin, modules), join(WORK, modules))
+    for (const path of this.modules) args.push("--ro-bind", join(this.origin, path), join(WORK, path))
     args.push("--chdir", WORK, "--unshare-all", "--die-with-parent", "--new-session", "sh", "-c", command)
     return args
   }
@@ -229,14 +259,25 @@ async function moduleDirs(root: string): Promise<string[]> {
   return found
 }
 
-async function tail(stream: ReadableStream<Uint8Array>): Promise<string> {
+/** Reads the end of a stream. `settle` is for once the command is over: something that got away may hold the pipe open for ever. */
+function tail(stream: ReadableStream<Uint8Array>): { settle: () => Promise<string> } {
   let kept = ""
   const decoder = new TextDecoder()
-  for await (const chunk of stream) {
-    kept += decoder.decode(chunk, { stream: true })
-    if (kept.length > OUTPUT_CAP * 2) kept = kept.slice(-OUTPUT_CAP)
+  const reader = stream.getReader()
+  const drained = (async () => {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      kept += decoder.decode(next.value, { stream: true })
+      if (kept.length > OUTPUT_CAP * 2) kept = kept.slice(-OUTPUT_CAP)
+    }
+  })()
+  return {
+    async settle() {
+      const timer = setTimeout(() => void reader.cancel(), 5_000)
+      await drained
+      clearTimeout(timer)
+      return kept.slice(-OUTPUT_CAP)
+    },
   }
-  return kept.slice(-OUTPUT_CAP)
 }
 
 export async function inBatches<T>(items: T[], size: number, work: (item: T) => Promise<void>): Promise<void> {

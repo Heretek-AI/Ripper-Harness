@@ -4,16 +4,18 @@
 //   2. The repro prints BUG on the untouched code.
 //   3. With the accused lines replaced by the cure, it prints FIXED instead.
 //   4. On a reformatted twin of the file (same program, different text) it still prints BUG.
+//      Code that cannot be written differently cannot be accused.
 //   5. Asked again, both ways, it never changes its mind.
 //
 // Step 3 is what a fabricated repro cannot do: `echo BUG` never turns into FIXED,
 // and a cure that merely breaks the file never prints FIXED. Step 4 catches a
 // repro that greps the source for a string instead of running it.
 import type { Bench, Receipt } from "./bench.ts"
-import { familyOf } from "./lex.ts"
+import { CODE, type Family, familyOf, lex, STRING } from "./lex.ts"
 import { blurred, type Echo, fire, type Probe, steady, strayFile } from "./probe.ts"
+import { compile, sameProgram } from "./program.ts"
 import type { Sealed } from "./seal.ts"
-import { compile, veil } from "./veil.ts"
+import { veil } from "./veil.ts"
 
 export interface Accusation {
   title: string
@@ -65,8 +67,18 @@ export function objection(
     return inadmissible("The cure must touch the accused code, not something far from it.")
   if (cure.text.includes(repro.fixed))
     return inadmissible("The cure contains the words the repro looks for. The repro must judge behaviour.")
+  if (twinOf(file, original, reach(accusation)) === undefined)
+    return inadmissible(
+      "There is no other way to write these lines, so a repro that only searches the text could not be told from one that runs the code. Accuse and cure a longer stretch.",
+    )
   return undefined
 }
+
+/** Every line the accusation points at or replaces. */
+const reach = ({ lines, cure }: Accusation): [number, number] => [
+  Math.min(lines[0], cure.start),
+  Math.max(lines[1], cure.end),
+]
 
 export async function prove(accusation: Accusation, original: string | undefined, raise: Raise): Promise<Verdict> {
   const refused = objection(accusation, original)
@@ -98,8 +110,8 @@ export async function prove(accusation: Accusation, original: string | undefined
       `With the cure applied the repro never printed "${repro.fixed}" (${ending(cured)}): it broke rather than passed.`,
     )
 
-  const twin = twinOf(file, original!)
-  if (twin !== undefined && !(await trial(() => twin)).said(repro.bug))
+  const twin = await trial(() => twinOf(file, original!, reach(accusation))!)
+  if (!twin.said(repro.bug) || twin.said(repro.fixed))
     return ruled(
       "reads-text",
       "The bug disappears when the file is only reformatted, so the repro inspects the text instead of running the code.",
@@ -122,8 +134,69 @@ export function applyCure(text: string, cure: Accusation["cure"]): string {
   return lines.join("\n")
 }
 
-/** The same program written differently. Only for languages Bun can print; undefined elsewhere. */
-export function twinOf(path: string, text: string): string | undefined {
-  if (familyOf(path) !== "js" || /x$/.test(path) || text.startsWith("#!")) return undefined
-  return compile(path, text)
+/**
+ * The same program written differently, or undefined when there is no other way to
+ * write these lines. What Bun can print is printed anew; elsewhere the spacing changes,
+ * and only on the lines given: that is where a repro would have to look.
+ */
+export function twinOf(path: string, text: string, lines: [number, number] = [1, Infinity]): string | undefined {
+  const family = familyOf(path)
+  const printable = family === "js" && !/x$/.test(path) && !text.startsWith("#!")
+  const twin =
+    (printable && compile(path, text)) || (family ? spread(text, family, lines) : respaced(path, text, lines))
+  if (twin === undefined || twin === text) return undefined
+  if (family !== "js" || printable || sameProgram(path, text, twin)) return twin
+  // Text between JSX tags looks like code from here. Keep the lines that turned out to be code.
+  let kept = text
+  for (let line = lines[0]; line <= Math.min(lines[1], lines[0] + 120); line++) {
+    const next = spread(kept, family, [line, line])
+    if (sameProgram(path, text, next)) kept = next
+  }
+  return kept === text ? undefined : kept
+}
+
+/** Widens every gap between two pieces of code, and makes some where a language allows it. */
+function spread(text: string, family: Family, [from, to]: [number, number]): string {
+  const { zones } = lex(text, family)
+  // What a shell puts in place of a missing variable is text, spaces and all.
+  if (family === "shell")
+    for (const m of text.matchAll(/\$\{[^}\n]*\}/g)) zones.fill(STRING, m.index, m.index + m[0].length)
+  const loose = family === "js" || family === "c" || family === "nested" || family === "python"
+  let out = ""
+  let line = 1
+  let indent = true
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    const [before = "\n", after = "\n"] = [text[i - 1], text[i + 1]]
+    const inside = zones[i] === CODE && line >= from && line <= to
+    if (ch === "\n") {
+      line++
+      indent = true
+    } else if (ch !== " " && ch !== "\t") {
+      const equals = ch === "=" && !/[=<>!+\-*/%&|^:.?~]/.test(before) && !/[=>~]/.test(after)
+      if (inside && loose && !indent && (equals || ch === ")" || ch === "]")) out += " "
+      indent = false
+      if (inside && loose && (equals || ch === "(" || ch === "[") && !/\s/.test(after)) {
+        out += `${ch} `
+        continue
+      }
+    } else if (inside && !indent && !/[\s\\]/.test(before) && !/\s/.test(after)) out += ch
+    out += ch
+  }
+  return out
+}
+
+/** Data has no code in it, but the formats that programs read allow other spacing too. */
+function respaced(path: string, text: string, [from, to]: [number, number]): string | undefined {
+  if (path.endsWith(".json"))
+    try {
+      return JSON.stringify(JSON.parse(text), null, /^\s*[{[]\n\t/.test(text) ? 1 : "\t")
+    } catch {
+      return undefined
+    }
+  if (!/\.(ya?ml|toml|ini|cfg|conf|properties)$/.test(path)) return undefined
+  return text
+    .split("\n")
+    .map((line, i) => (i + 1 < from || i + 1 > to ? line : line.replace(/^(\s*(?:- )?[\w."'-]+ ?[:=]) (?=\S)/, "$1  ")))
+    .join("\n")
 }

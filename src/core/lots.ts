@@ -83,11 +83,14 @@ function aliased(path: string, rest: string): string[] {
 export function importsOf(path: string, text: string, known: { has: (path: string) => boolean }): string[] {
   const python = familyOf(path) === "python"
   const specs = python
-    ? [...text.matchAll(/^\s*(?:from\s+([.\w]+)\s+import|import\s+([.\w]+))/gm)].map((m) => {
-        const name = (m[1] ?? m[2])!
+    ? [...text.matchAll(/^\s*(?:from\s+([.\w]+)\s+import\s+(\([^)]*\)|[^\n#;]+)|import\s+([.\w]+))/gm)].flatMap((m) => {
+        const name = (m[1] ?? m[3])!
         const dots = /^\.*/.exec(name)![0].length
         const rest = name.slice(dots).replaceAll(".", "/")
-        return dots > 0 ? join(dirname(path), "../".repeat(dots - 1), rest) : rest
+        const base = dots > 0 ? join(dirname(path), "../".repeat(dots - 1), rest) : rest
+        // What follows `import` may be a module of its own.
+        const members = (m[2] ?? "").replace(/#.*|\bas\s+\w+/g, "").match(/\w+/g) ?? []
+        return [base, ...members.map((member) => join(base, member))]
       })
     : [...text.matchAll(/(?:from|import|require)\s*\(?\s*["'](\.{1,2}|[@~#])(\/[^"']+)["']/g)].flatMap(
         ([, root, rest]) => (root!.startsWith(".") ? join(dirname(path), root! + rest!) : aliased(path, rest!)),

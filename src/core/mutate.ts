@@ -4,7 +4,8 @@
 // graded, find out whether a test can fail at all, and find out whether a
 // memory's probe can.
 import { CODE, familyOf, lex } from "./lex.ts"
-import { compile, lineAt } from "./veil.ts"
+import { compile } from "./program.ts"
+import { lineAt } from "./veil.ts"
 
 export interface Defect {
   file: string
@@ -21,6 +22,8 @@ interface Operator {
   /** Subtle ones make better planted defects: a reader must reason to see them. */
   subtle: boolean
   python?: boolean
+  /** Leaves a hole that some compilers reject. A test that fails because nothing compiles has noticed nothing. */
+  leavesHole?: boolean
 }
 
 const OPERATORS: Operator[] = [
@@ -54,7 +57,7 @@ const OPERATORS: Operator[] = [
   { match: /\breturn True\b/g, to: "return False", subtle: false, python: true },
   { match: /\breturn False\b/g, to: "return True", subtle: false, python: true },
   // A call whose result nobody uses, dropped: the release that never happens, the check that is never made.
-  { match: /^[ \t]+[a-z_$][\w$.]*\([^\n;]*\);?$/gm, to: "", subtle: true },
+  { match: /^[ \t]+[a-z_$][\w$.]*\([^\n;]*\);?$/gm, to: "", subtle: true, leavesHole: true },
 ]
 
 /** Up to `limit` defects that still parse and really change the program, in an order fixed by `seed`. */
@@ -65,15 +68,24 @@ export function defectsIn(path: string, text: string, limit: number, seed: strin
   const original = family === "js" ? compile(path, text) : undefined
   if (family === "js" && original === undefined) return []
   const lines = text.split("\n")
-  const sites = OPERATORS.filter((o) => (!o.python || family === "python") && (!subtleOnly || o.subtle)).flatMap((o) =>
-    [...text.matchAll(o.match)].map((match) => ({ match, to: o.to })),
+  const compiled = family === "c" || family === "nested"
+  const sites = OPERATORS.filter(
+    (o) => (!o.python || family === "python") && (!subtleOnly || o.subtle) && !(o.leavesHole && compiled),
+  ).flatMap((o) =>
+    [...text.matchAll(o.match)].map((match) => ({
+      match,
+      // Python needs a statement where the call was.
+      to: o.leavesHole && family === "python" ? `${/^\s*/.exec(match[0])![0]}pass` : o.to,
+      whole: o.leavesHole === true,
+    })),
   )
   const found: Defect[] = []
-  for (const { match, to } of shuffled(sites, `${seed}:${path}`)) {
+  for (const { match, to, whole } of shuffled(sites, `${seed}:${path}`)) {
     if (found.length >= limit) break
     const start = match.index
     const end = start + match[0].length
     if (zones[start] !== CODE || zones[end - 1] !== CODE) continue
+    if (whole && family === "python" && continued(text, zones, start)) continue
     const line = lineAt(text, start + match[0].length - match[0].trimStart().length)
     const before = lines[line - 1]!.trim()
     if (/^(import|export \* |package |use |from |type |interface )/.test(before)) continue
@@ -86,6 +98,18 @@ export function defectsIn(path: string, text: string, limit: number, seed: strin
     found.push({ file: path, line, change: `${before}  =>  ${after || "(removed)"}`, text: mutated })
   }
   return found
+}
+
+/** The rest of an expression, on a line of its own, looks like a call that is a statement. */
+function continued(text: string, zones: Uint8Array, at: number): boolean {
+  if (text[at - 2] === "\\") return true
+  let depth = 0
+  for (let i = 0; i < at; i++) {
+    if (zones[i] !== CODE) continue
+    if ("([{".includes(text[i]!)) depth++
+    else if (")]}".includes(text[i]!)) depth--
+  }
+  return depth > 0
 }
 
 /** A deterministic shuffle, so a run can be repeated from its seed. */
