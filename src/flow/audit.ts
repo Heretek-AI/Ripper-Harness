@@ -418,7 +418,7 @@ function promisesOf(path: string, body: string, concerns: (words: string) => boo
   const named = [...body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g)]
     .filter((m) => concerns(m[2]!))
     .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[2]}` }))
-  const python = [...body.matchAll(/^\s*def (test_\w{6,})/gm)].map((m) => ({
+  const python = [...body.matchAll(/^[ \t]*def (test_\w{6,})/gm)].map((m) => ({
     file: path,
     line: at(m.index),
     text: `Test: ${m[1]!.replaceAll("_", " ")}`,
@@ -434,10 +434,10 @@ export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   const declared = new Set<string>()
   for (const part of lot.files) {
     const body = await read(part.path)
-    const said = veil(part.path, body).withheld
     const inside = ({ line }: Testimony) => line >= part.from && line < part.from + part.lines
-    statements.push(...(part.whole ? said : said.filter(inside)))
-    if (!part.whole) for (const [, name] of stretch(body, part).matchAll(DECLARED)) declared.add(name!)
+    statements.push(...veil(part.path, body).withheld.filter((said) => part.whole || inside(said)))
+    if (part.whole) continue
+    for (const [, name] of stretch(body, part).matchAll(DECLARED)) declared.add(name!)
   }
   // Tests and documents speak of whole files. Of a stretch, only those that name something declared there are heard.
   const partial = lot.files.some((f) => !f.whole)
@@ -451,9 +451,11 @@ export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
     if (importsOf(path, body, sources).some((target) => inLot.has(target)))
       statements.push(...promisesOf(path, body, ofTests))
   }
-  for (const path of pathsOf(tree, "word"))
-    for (const [i, line] of (await read(path)).split("\n").entries())
-      if (ofDocuments(line)) statements.push({ file: path, line: i + 1, text: line.replace(/^[\s#>*|-]+/, "").trim() })
+  for (const file of pathsOf(tree, "word")) {
+    const lines = (await read(file)).split("\n").map((text, i) => ({ file, line: i + 1, text }))
+    for (const said of lines.filter((l) => ofDocuments(l.text)))
+      statements.push({ ...said, text: said.text.replace(/^[\s#>*|-]+/, "").trim() })
+  }
   const weight = (s: Testimony) => s.text.match(ASSERTIVE)?.length ?? 0
   return statements
     .filter((s) => s.text.length > 12)
