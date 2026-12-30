@@ -38,12 +38,14 @@ interface Chunk {
   error?: { message?: string }
 }
 
-const RETRIES = 4
+/** Enough to sit out two minutes. An audit runs for hours, and a router that restarts must not cost it its readers. */
+const RETRIES = 7
 const wait = (attempt: number, signal: AbortSignal) => pause(500 * 2 ** attempt, undefined, { signal })
 
 export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
   return {
     id,
+    ...(effort && { effort }),
     open({ system, tools, signal, onText }: OpenOptions): Conversation {
       const messages: WireMessage[] = [{ role: "system", content: system }]
       const session = crypto.randomUUID()
@@ -172,13 +174,21 @@ async function post(
       return error
     })
     if (response instanceof Response && response.ok && response.body) return response
-    const transient = response instanceof Error || response.status === 429 || response.status >= 500
-    const detail =
-      response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
+    const { detail, transient } = await refusalOf(response)
     if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
     const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
     await (asked > 0 ? pause(Math.min(asked, 60) * 1000, undefined, { signal }) : wait(attempt, signal))
   }
+}
+
+/** What came instead of an answer, and whether it may be gone the next time. */
+async function refusalOf(response: Response | Error): Promise<{ detail: string; transient: boolean }> {
+  if (response instanceof Error) return { detail: response.message, transient: true }
+  const { status } = response
+  const said = (await response.text()).slice(0, 400)
+  // An API that refuses says why, in JSON. A bare 403 comes from a proxy in front of it, often while the API is down.
+  const turnedAway = status === 403 && !said.trimStart().startsWith("{")
+  return { detail: `HTTP ${status} ${said}`, transient: status === 429 || status >= 500 || turnedAway }
 }
 
 async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {

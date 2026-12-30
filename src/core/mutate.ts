@@ -7,9 +7,15 @@ import { CODE, type Family, familyOf, lex } from "./lex.ts"
 import { compile } from "./program.ts"
 import { lineAt } from "./veil.ts"
 
+/** altered: a line says something else. dropped: a statement is gone. unchecked: what refused bad input is gone. */
+export type DefectKind = "altered" | "dropped" | "unchecked"
+
 export interface Defect {
+  kind: DefectKind
   file: string
   line: number
+  /** What stood there. */
+  was: string
   /** What changed, in words a report can print. */
   change: string
   /** The whole file with exactly this change in it. No line moves, and no odd spacing gives it away. */
@@ -22,9 +28,58 @@ interface Operator {
   /** Subtle ones make better planted defects: a reader must reason to see them. */
   subtle: boolean
   python?: boolean
-  /** Leaves a hole that some compilers reject. A test that fails because nothing compiles has noticed nothing. */
-  leavesHole?: boolean
+  /** What stands there is taken out whole. */
+  hole?: true
 }
+
+const LEAVES = /^(?:throw|return|raise|panic|abort|exit|process\.exit|continue|break)\b/
+/** Handing the work to another function is a turning, not a refusal. */
+const TURNS = /^return (?:await )?(?!\w*(?:err|den|refus|reject|fail|forbid|invalid)\w*\()[\w.]+\(/i
+const refuses = (statement: string) => LEAVES.test(statement) && !TURNS.test(statement)
+/** A refusal longer than this does more than refuse. */
+const REFUSAL_LINES = 8
+
+const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length
+
+/** Where something is refused: an `if` whose last act is to leave. */
+function* refusalsIn(text: string): Generator<{ index: number; text: string }> {
+  const lines = text.split("\n")
+  let index = 0
+  for (const [i, line] of lines.entries()) {
+    const refusal = refusalAt(lines, i)
+    if (refusal) yield { index, text: refusal }
+    index += line.length + 1
+  }
+}
+
+/** The refusal that starts on this line, whole. */
+function refusalAt(lines: string[], i: number): string | undefined {
+  const line = lines[i]!
+  const opening = /^[ \t]+if\b(.*)$/.exec(line)?.[1]
+  if (opening === undefined) return undefined
+  const oneLine = /^ ?\(.*\) (\w.*)$/.exec(opening)?.[1]
+  if (oneLine && !/[{(,]$/.test(line)) return refuses(oneLine) ? line : undefined
+  const braces = line.trimEnd().endsWith("{")
+  if (!braces && !line.trimEnd().endsWith(":")) return undefined
+  const inside = (l: string) => !l.trim() || indentOf(l) > indentOf(line)
+  const after = lines.slice(i + 1, i + REFUSAL_LINES + 1).findIndex((l) => !inside(l))
+  // Either it is too long, or it is what the file ends with.
+  if (after === -1 && lines.length > i + REFUSAL_LINES) return undefined
+  const end = after === -1 ? lines.length : i + 1 + after
+  if (braces && lines[end]?.trim() !== "}") return undefined
+  const body = lines.slice(i + 1, end).filter((l) => l.trim())
+  const margin = Math.min(...body.map(indentOf))
+  const last = body.findLast((l) => indentOf(l) === margin && !/^\s*[)\]}]/.test(l))
+  if (!last || !refuses(last.trim())) return undefined
+  return lines
+    .slice(i, braces ? end + 1 : end)
+    .join("\n")
+    .trimEnd()
+}
+
+/** A call by one of these names is a check, whether or not its result is used. */
+const CHECKS =
+  /^\s*(?:await )?(?:\w+\.)*(?:assert|require|check|ensure|validate|verify|guard|must|authori[sz]e|deny|refuse|reject|forbid)\w*\(/i
 
 const OPERATORS: Operator[] = [
   { match: / <= /g, to: " < ", subtle: true },
@@ -56,73 +111,131 @@ const OPERATORS: Operator[] = [
   { match: /\breturn false\b/g, to: "return true", subtle: false },
   { match: /\breturn True\b/g, to: "return False", subtle: false, python: true },
   { match: /\breturn False\b/g, to: "return True", subtle: false, python: true },
-  // A call whose result nobody uses, dropped: the release that never happens, the check that is never made.
-  { match: /^[ \t]+[a-z_$][\w$.]*\([^\n;]*\);?$/gm, to: "", subtle: true, leavesHole: true },
+  // A call whose result nobody uses, dropped: the release that never happens.
+  { match: /^[ \t]+(?:await )?[a-z_$][\w$.]*\([^\n;]*\);?$/gm, to: "", subtle: true, hole: true },
 ]
 
 interface Site {
-  match: RegExpExecArray
+  index: number
+  was: string
   to: string
-  /** The whole statement goes. */
-  whole: boolean
+  kind: DefectKind
 }
 
-/** Every place where an operator could change something. */
+/** Every place where something could be changed or taken out. */
 function sitesIn(text: string, family: Family, subtleOnly: boolean): Site[] {
-  const compiled = family === "c" || family === "nested"
-  return OPERATORS.filter(
-    (o) => (!o.python || family === "python") && (!subtleOnly || o.subtle) && !(o.leavesHole && compiled),
-  ).flatMap((o) =>
-    [...text.matchAll(o.match)].map((match) => ({
-      match,
-      // Python needs a statement where the call was.
-      to: o.leavesHole && family === "python" ? `${/^\s*/.exec(match[0])![0]}pass` : o.to,
-      whole: o.leavesHole === true,
-    })),
+  /** Python needs a statement where one was. No line may move, so a hole keeps its line ends. */
+  const hole = (was: string) => (family === "python" ? `${/^\s*/.exec(was)![0]}pass` : "") + was.replace(/[^\n]/g, "")
+  const changes = OPERATORS.filter((o) => (!o.python || family === "python") && (!subtleOnly || o.subtle)).flatMap(
+    (o) =>
+      [...text.matchAll(o.match)].map(({ index, 0: was }): Site => {
+        if (!o.hole) return { index, was, to: o.to, kind: "altered" }
+        return { index, was, to: hole(was), kind: CHECKS.test(was) ? "unchecked" : "dropped" }
+      }),
   )
+  const refusals = [...refusalsIn(text)].map(
+    ({ index, text: was }): Site => ({ index, was, to: hole(was), kind: "unchecked" }),
+  )
+  return [...changes, ...refusals]
+}
+
+/** Compilers of these languages reject a name that nothing uses, and then the hole gives itself away. */
+const STRICT: ReadonlySet<Family> = new Set(["c", "nested"])
+
+/** Whether every name in what is taken out is still used nearby. */
+function stillUsed(text: string, start: number, end: number): boolean {
+  const around = `${text.slice(Math.max(0, start - 1500), start)} ${text.slice(end, end + 1500)}`
+  const names = text.slice(start, end).match(/\b[a-z]\w*\b/g) ?? []
+  const uses = (name: string) => [...around.matchAll(new RegExp(String.raw`\b${name}\b`, "g"))].length
+  return names.every((name) => uses(name) !== 1)
+}
+
+interface Wish {
+  limit: number
+  seed: string
+  /** For readers: only what takes thought to see. */
+  subtleOnly?: boolean
+  /** Only in these lines, first and last. */
+  within?: [from: number, to: number][]
+  kinds?: DefectKind[]
+}
+
+interface Ground {
+  family: Family
+  zones: Uint8Array
+  lines: string[]
+  /** What it compiles to, where something here can compile it. */
+  program: string | undefined
+}
+
+/** The last file that was looked at. Many readers can get a stretch of the same one, and it can be long. */
+let latest: { path: string; text: string; ground: Ground | undefined } | undefined
+
+function groundOf(path: string, text: string): Ground | undefined {
+  if (latest?.path !== path || latest.text !== text) latest = { path, text, ground: prepared(path, text) }
+  return latest.ground
+}
+
+function prepared(path: string, text: string): Ground | undefined {
+  const family = familyOf(path)
+  if (!family || family === "markup" || family === "css") return undefined
+  const program = family === "js" ? compile(path, text) : undefined
+  if (family === "js" && program === undefined) return undefined
+  return { family, zones: lex(text, family).zones, lines: text.split("\n"), program }
 }
 
 /** Up to `limit` defects that still parse and really change the program, in an order fixed by `seed`. */
-export function defectsIn(
-  path: string,
-  text: string,
-  limit: number,
-  seed: string,
-  subtleOnly = false,
-  /** Only in these lines, first and last. */
-  within: [number, number] = [1, Number.POSITIVE_INFINITY],
-): Defect[] {
-  const family = familyOf(path)
-  if (!family || family === "markup" || family === "css") return []
-  const { zones } = lex(text, family)
-  const original = family === "js" ? compile(path, text) : undefined
-  if (family === "js" && original === undefined) return []
-  const lines = text.split("\n")
-  /** The defect at one place, unless it lies elsewhere, breaks the file or changes nothing. */
-  const plantAt = ({ match, to, whole }: Site): Defect | undefined => {
-    const start = match.index
-    const end = start + match[0].length
-    if (zones[start] !== CODE || zones[end - 1] !== CODE) return undefined
-    if (whole && family === "python" && continued(text, zones, start)) return undefined
-    const line = lineAt(text, start + match[0].length - match[0].trimStart().length)
-    if (line < within[0] || line > within[1]) return undefined
-    const before = lines[line - 1]!.trim()
-    if (/^(import|export \* |package |use |from |type |interface )/.test(before)) return undefined
-    const mutated = text.slice(0, start) + to + text.slice(end)
-    if (family === "js") {
-      const program = compile(path, mutated)
-      if (program === undefined || program === original) return undefined
-    }
-    const after = mutated.split("\n")[line - 1]!.trim()
-    return { file: path, line, change: `${before}  =>  ${after || "(removed)"}`, text: mutated }
-  }
+export function defectsIn(path: string, text: string, wish: Wish): Defect[] {
+  const { limit, seed, subtleOnly = false, within, kinds } = wish
+  const ground = groundOf(path, text)
+  if (!ground) return []
   const found: Defect[] = []
-  for (const site of shuffled(sitesIn(text, family, subtleOnly), `${seed}:${path}`)) {
+  const sites = sitesIn(text, ground.family, subtleOnly).filter((site) => !kinds || kinds.includes(site.kind))
+  for (const site of shuffled(sites, `${seed}:${path}`)) {
     if (found.length >= limit) break
-    const defect = plantAt(site)
+    const defect = plantAt(site, path, text, ground, within)
     if (defect) found.push(defect)
   }
   return found
+}
+
+/** The defect at one place, unless it lies elsewhere, breaks the file or changes nothing. */
+function plantAt(site: Site, path: string, text: string, ground: Ground, within: Wish["within"]): Defect | undefined {
+  const { index: start, was, to, kind } = site
+  const { family, zones, lines, program: original } = ground
+  const end = start + was.length
+  const first = end - was.trimStart().length
+  const hole = kind !== "altered"
+  if (zones[hole ? first : start] !== CODE || zones[end - 1] !== CODE) return undefined
+  if (hole && givesItselfAway(text, start, end, ground)) return undefined
+  const line = lineAt(text, first)
+  if (within && !within.some(([from, last]) => line >= from && line <= last)) return undefined
+  const before = lines[line - 1]!.trim()
+  if (/^(import|export \* |package |use |from |type |interface )/.test(before)) return undefined
+  const mutated = text.slice(0, start) + to + text.slice(end)
+  if (family === "js") {
+    const program = compile(path, mutated)
+    if (program === undefined || program === original) return undefined
+  }
+  const after = hole ? "(removed)" : mutated.split("\n")[line - 1]!.trim()
+  const more = was.trim().includes("\n") ? " ..." : ""
+  return {
+    kind,
+    file: path,
+    line,
+    was: hole ? was.trim() : before,
+    change: `${before}${more}  =>  ${after}`,
+    text: mutated,
+  }
+}
+
+/** Whether what stands around a hole would no longer compile. Where nothing here can compile, that has to be seen from outside. */
+function givesItselfAway(text: string, start: number, end: number, { family, zones }: Ground): boolean {
+  if (family === "python" && continued(text, zones, start)) return true
+  // Without its `if`, an `else` hangs in the air.
+  if (/^\s*(else|elif|catch|except|finally)\b/.test(text.slice(end))) return true
+  const first = end - text.slice(start, end).trimStart().length
+  return STRICT.has(family) && !stillUsed(text, first, end)
 }
 
 /** The rest of an expression, on a line of its own, looks like a call that is a statement. */

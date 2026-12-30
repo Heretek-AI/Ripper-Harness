@@ -18,6 +18,7 @@ export function anthropicModel(
   let client: Anthropic | undefined
   return {
     id,
+    ...(effort && { effort }),
     open({ system, tools, signal, onText }: OpenOptions): Conversation {
       client ??= new Anthropic({ ...(url && { baseURL: url }), ...(key && { apiKey: key }), maxRetries: 4 })
       const messages: Wire[] = []

@@ -46,17 +46,23 @@ export function plainLog(write: (line: string) => void, color: boolean, verbose:
           )
         return
       case "finding": {
-        const { id, state, accusation: a, reason, summary, severity } = event.finding
+        const { id, state, accusation: a, reason, summary, severity, breaks } = event.finding
         const at = `${a.file}:${a.lines[0]}`
         if (state === "dismissed")
           return write(
             `${mark("ash", "dismissed")}${id} ${at} ${a.title}\n${" ".repeat(12)}${paint("ash", reason ?? "")}`,
           )
         // Proven is announced once the arbiter has said what it means.
-        if ((state === "proven" || state === "disputed") && summary)
+        if ((state === "proven" || state === "disputed") && summary) {
+          const grade = severity ? paint("ash", ` [${severity}]`) : ""
           return write(
-            `${mark(state === "proven" ? "blood" : "brass", state)}${id} ${at} ${summary}${severity ? paint("ash", ` [${severity}]`) : ""}\n${" ".repeat(12)}${paint("ash", reason ?? "")}`,
+            [
+              `${mark(state === "proven" ? "blood" : "brass", state)}${id} ${at} ${summary}${grade}`,
+              ...(breaks ? [paint("ash", `${breaks.file}:${breaks.line} promises: ${breaks.text}`)] : []),
+              paint("ash", reason ?? ""),
+            ].join(`\n${" ".repeat(12)}`),
           )
+        }
         return
       }
       case "weighed": {

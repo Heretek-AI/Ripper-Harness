@@ -4,6 +4,7 @@ import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, planted, showing } from "../src/demo/script.ts"
 import { audit } from "../src/flow/audit.ts"
 import type { Script } from "../src/model/scripted.ts"
+import { type Model, ModelError } from "../src/model/types.ts"
 import { stand } from "./reliquary.ts"
 
 test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
@@ -13,12 +14,14 @@ test("a project that calls itself finished is found guilty of exactly its real d
   expect(titles("proven").sort()).toEqual(KNOWN.map((k) => k.title).sort())
   // Real behaviour that the arbiter thinks is meant stays on the table for a person.
   expect(titles("disputed")).toEqual(["Page 0 is served as page 1 instead of being refused"])
-  expect(titles("dismissed")).toEqual(["Backoff can exceed its ceiling"])
+  expect(findings.filter((f) => f.state === "dismissed" && !f.sameAs).map((f) => f.accusation.title)).toEqual([
+    "Backoff can exceed its ceiling",
+  ])
   expect(lies.map((l) => l.says)).toContain("bun run verify")
   expect(lies.filter((l) => l.check === "comment").map((l) => l.says)).toEqual([
     expect.stringContaining("shares always add up"),
   ])
-  expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 2, lotsTotal: 2 })
+  expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 3, lotsTotal: 3 })
 })
 
 test("nothing anybody said about the code reaches a blind reader", async () => {
@@ -58,10 +61,78 @@ test("silence is worthless from readers who missed what was planted, and refused
   const idle: Script = function* () {
     yield { calls: [{ name: "rest", input: { summary: "" } }] }
   }
-  await using s = await stand({ hunter: lazy, confronter: idle })
+  await using s = await stand({ hunter: lazy, confronter: idle, oathbreaker: idle, gatekeeper: idle })
   const { reckoning } = await audit(s)
   expect(refusals[0]).toContain("You have not read: ")
   expect(reckoning).toMatchObject({ verdict: "blind", caught: 0, lotsRead: 0 })
+  // In a small file only one of the two can be tested, and the other must not vouch for both.
+  const dull: Script = function* () {
+    yield { calls: [{ name: "look", input: { path: "src/tiny.ts" } }] }
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using t = await stand({ hunter: dull, confronter: idle, oathbreaker: idle, gatekeeper: idle })
+  await t.write(
+    "src/tiny.ts",
+    "export function open(age: number) {\n  if (age < 0) throw new Error()\n  return age\n}\n",
+  )
+  const tiny = await audit(t, { scope: ["src/tiny.ts"] })
+  expect(tiny.salt.length).toBeGreaterThan(0)
+  expect(tiny.reckoning.lotsRead).toBe(0)
+})
+
+test("orders to agents are tried whatever the clerk picks, and the rest shares a limit fairly", async () => {
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  let offered = 0
+  const briefs: string[] = []
+  const greedy: Script = function* (brief) {
+    briefs.push(brief)
+    const numbers = [...brief.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]))
+    offered += numbers.length
+    const gravity = brief.includes("test/many.test.ts") ? "high" : "low"
+    yield { calls: [{ name: "file", input: { groups: [{ about: "all", gravity, numbers }] } }] }
+  }
+  await using s = await stand({ hunter: idle, confronter: idle, oathbreaker: idle, gatekeeper: idle, clerk: greedy })
+  const names = Array.from({ length: 60 }, (_, i) => `test("toll ${i} is never charged twice", () => {})`)
+  await s.write("test/many.test.ts", ['import "../src/toll.ts"', ...names].join("\n"))
+  const orders = ["Never lend a relic to a pilgrim.", "Do not and never strike a name without the keeper."]
+  await s.write("agents/porter.md", `---\ndescription: Porter\n---\n\n${orders.join("\n\n")}\n`)
+  Object.assign(s.settings, { promises: 8, orders: 1 })
+  const { reckoning, duties } = await audit(s)
+  expect(reckoning.promises).toMatchObject({ total: 9, left: offered - 8 + 1 })
+  // The one that binds more, and no clerk was asked about either.
+  expect(duties.filter((d) => d.file === "agents/porter.md").map((d) => d.text)).toEqual([orders[1]!])
+  for (const order of orders) expect(briefs.join("\n")).not.toContain(order)
+  const tests = duties.filter((d) => d.kind === "promise" && d.file.startsWith("test/"))
+  expect(tests).toHaveLength(4)
+})
+
+test("a model that is gone is given up, and says so, and another one goes on", async () => {
+  const gone: Model = {
+    id: "test/gone",
+    open: () => {
+      const say = () => Promise.reject(new ModelError("test/gone", "HTTP 521"))
+      return { say, answer: say }
+    },
+  }
+  await using s = await stand()
+  s.model = () => gone
+  s.settings.parallel = 1
+  expect((await audit(s)).reckoning.verdict).toBe("blind")
+  expect(s.events.filter((e) => e.type === "seat" && e.note === "test/gone: HTTP 521")).toHaveLength(6)
+  expect(s.events).toContainEqual(expect.objectContaining({ note: "test/gone failed 6 seats in a row" }))
+
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using t = await stand({ oathbreaker: idle, gatekeeper: idle })
+  const { model } = t
+  t.model = (seat) => (seat === "hunter" || seat === "confronter" ? gone : model(seat))
+  Object.assign(t.settings, { parallel: 1, lot: 40 })
+  await audit(t)
+  expect(t.events).toContainEqual(expect.objectContaining({ note: "test/gone failed 6 seats in a row" }))
+  expect([...t.budget.bills.keys()].sort()).toEqual(["clerk", "gatekeeper", "oathbreaker"])
 })
 
 test("silence from readers who found what was planted is a clean verdict", async () => {
@@ -74,13 +145,50 @@ test("silence from readers who found what was planted is a clean verdict", async
   const idle: Script = function* () {
     yield { calls: [{ name: "rest", input: { summary: "" } }] }
   }
-  await using s = await stand({ hunter: keen, confronter: idle })
+  const settleAll: Script = function* (brief) {
+    const files = Object.keys(RELIQUARY).filter((path) => path.startsWith("src/") && brief.includes(path))
+    if (files.length > 0) {
+      const seen = yield { calls: files.map((path) => ({ name: "look", input: { path } })) }
+      const calls = planted(files, seen)
+      if (calls.length > 0) yield { calls }
+    }
+    const numbers = [...brief.matchAll(/^ *(\d+)\. /gm)].map((m) => Number(m[1]))
+    if (numbers.length > 0)
+      yield {
+        calls: numbers.map((number) => ({ name: "answer", input: { number, ruling: "moot", why: "Checked." } })),
+      }
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using s = await stand({ hunter: keen, confronter: idle, oathbreaker: settleAll, gatekeeper: settleAll })
   const { reckoning } = await audit(s)
-  expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 2 })
+  expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 3 })
   expect(reckoning.caught).toBe(reckoning.planted)
+  // Running out of turns after reading everything takes nothing away from that.
+  const restless: Script = function* (brief) {
+    const files = Object.keys(RELIQUARY).filter((path) => brief.includes(`- ${path}`))
+    const look = { calls: files.map((path) => ({ name: "look", input: { path } })) }
+    yield { calls: planted(files, yield look) }
+    for (;;) yield look
+  }
+  await using r = await stand({ hunter: restless, confronter: idle, oathbreaker: settleAll, gatekeeper: settleAll })
+  expect((await audit(r)).reckoning).toMatchObject({ verdict: "clean", lotsRead: 3 })
   // Unless what the comments and tests say was never looked into.
-  await using t = await stand({ hunter: keen, confronter: function* () {} })
+  await using t = await stand({
+    hunter: keen,
+    confronter: function* () {},
+    oathbreaker: settleAll,
+    gatekeeper: settleAll,
+  })
   expect((await audit(t)).reckoning.verdict).toBe("blind")
+  // Or the budget was gone before anybody could pick the promises.
+  await using u = await stand({ hunter: keen, confronter: idle })
+  const { emit } = u
+  u.settings.doors = 0
+  u.emit = (event) => {
+    if (event.type === "stage" && event.stage === "oaths") u.budget.spent = Number.POSITIVE_INFINITY
+    emit(event)
+  }
+  expect((await audit(u)).reckoning.verdict).toBe("blind")
 })
 
 test("a file too long for one reader is shared out, and nobody answers for another's part", async () => {

@@ -5,25 +5,50 @@
 
 const BLIND = `You are reading a copy of a code repository. Comments, documentation, tests and version history have been removed from it, and line numbers have not moved. Nobody can tell you what this code is meant to do, so work it out from what it does and from how its callers use it.`
 
-const HUNTER = `${BLIND}
+const FOREWARNED = `An unknown number of defects were planted in this copy before you received it. The harness knows where they are. If you miss them, a report of "nothing found" from you is discarded as blindness.`
 
-An unknown number of defects were planted in this copy before you received it. The harness knows where they are. If you miss them, a report of "nothing found" from you is discarded as blindness.
-
-Read every file in your lot with \`look\`. You cannot rest until you have. Find what is wrong and charge it with \`accuse\`. Report defects that change behaviour: wrong results, lost data, broken limits, skipped checks, leaks, races, unsafe input. Leave out style, naming and missing features.
+const HUNTER = `Read every line of your lot with \`look\`. You cannot rest until you have. Your lot holds what belongs together, so it can be made of several stretches of a file. Find what is wrong and charge it with \`accuse\`. Report defects that change behaviour: wrong results, lost data, broken limits, checks that are skipped or were never written, leaks, races, unsafe input. Leave out style, naming and features that nobody began.
 
 Accuse as soon as you can say which input or state goes wrong and what the correct lines are. You do not have to prove it. Somebody who has not read your lot will be given your charge and asked to show it by running the code, and a charge that cannot be shown is thrown out. Use \`run\` when trying something is quicker than reasoning about it.`
 
 /** Two hunters read each lot, looking for different things, and never learn what the other found. */
 export const LENSES = {
-  breaker: `${HUNTER}
-
-Your angle is input. For every function, ask what the caller could pass that the author did not picture: empty, zero, negative, huge, duplicated, reordered, malformed, hostile. Follow each one through to what comes out.`,
-  bookkeeper: `${HUNTER}
-
-Your angle is consistency. For every value that is written, find who reads it and check that they agree on its meaning, unit, bounds and lifetime. For everything opened, held, counted or awaited, check that every path closes, releases, uncounts or awaits it, including the paths that throw.`,
+  breaker: `Your angle is input. For every function, ask what the caller could pass that the author did not picture: empty, zero, negative, huge, duplicated, reordered, malformed, hostile. Follow each one through to what comes out.`,
+  bookkeeper: `Your angle is consistency. For every value that is written, find who reads it and check that they agree on its meaning, unit, bounds and lifetime. For everything opened, held, counted or awaited, check that every path closes, releases, uncounts or awaits it, including the paths that throw.`,
 }
 
-export const CONFRONTER = `You are reading a code repository with its comments, documentation and tests removed. They were taken out and are listed in your brief as statements. Each was written by somebody who believed it, at some earlier time, about some earlier version of the code.
+const joined = (...parts: (string | false)[]) => parts.filter(Boolean).join("\n\n")
+
+export const hunter = (lens: keyof typeof LENSES, forewarned: boolean) =>
+  joined(BLIND, forewarned && FOREWARNED, HUNTER, LENSES[lens])
+
+/** What the two seats have in common that look for checks nobody wrote. */
+const ABSENT = `What you are looking for has no line of its own: a check that nobody wrote. So follow the call, from where somebody outside comes in to where something happens, and see whether anything on the way would stop them.
+
+A rule that stands only in a description, in an error text, or in the instructions of an agent is not enforced. Whoever is told a rule can still break it.
+
+Settle each number in one of two ways. If a line of code enforces it, call \`answer\` with that line, copied exactly. If nothing does, or somebody can get around it, call \`accuse\` with the number: the lines where the check belongs, who gets through and what they can do, and lines that would stop them. You do not have to prove it. Somebody else will be asked to show it by running the code. You cannot rest while a number is open. Defects that you meet on the way and that belong to no number can be charged too, without one.`
+
+export const OATHBREAKER = joined(
+  `You are reading a copy of a code repository. Comments, documentation, tests and version history have been removed from it, and line numbers have not moved.
+
+Your brief lists promises, in the words of the project itself. They come from its documents, from what it tells its agents, and from the names of its tests. A promise says what ought to hold. It does not say that it does.
+
+Take them one at a time and work out how to break each: who would do it, by which tool, command or function, and with which input.`,
+  ABSENT,
+)
+
+export const gatekeeper = (forewarned: boolean) =>
+  joined(
+    BLIND,
+    forewarned && FOREWARNED,
+    `Your brief lists doors: places where somebody outside this code makes it do something, such as a tool that an agent calls, a command, a route or a hook. For each there are questions about who is let in and what is asked of them.
+
+Whoever stands at a door may be mistaken, may be another agent than the one it was made for, or may be lying. Work out from the code who is meant to use it, and what the others could do with it.`,
+    ABSENT,
+  )
+
+export const CONFRONTER = `You are reading a code repository with its comments, documentation and tests removed. The comments of the files on trial are listed in your brief as statements. Each was written by somebody who believed it, at some earlier time, about some earlier version of the code.
 
 Take the statements one at a time and check each against the code. When the code does something else, decide which of the two is wrong. If the code is wrong, charge it with \`accuse\`. Record every statement you have checked with \`settle\`, whether it holds or not. A statement that is loosely worded, or true but incomplete, is not wrong.
 
@@ -44,6 +69,12 @@ The behaviour is a fact; do not argue with it. Decide what it means. Look at who
 - \`unreachable\`: no caller can produce the state the command sets up.
 
 Then call \`rule\` once. In \`summary\`, tell a person who has never seen this code what goes wrong for them, in one sentence.`
+
+export const CLERK_OF_PROMISES = `You are given numbered sentences that were copied from the documents, the agent instructions and the test names of a software project. Some of them say what has to hold while the software runs: who may do something, what is refused, what never happens, what is kept, what the user gets to see. Others describe, explain, or tell people how to work on the project.
+
+Pick the sentences that the code on trial could break, and file their numbers with \`file\`. Prefer those where somebody is worse off if the sentence turns out untrue: somebody gets to do what they may not, work is lost or mixed up, a limit does not hold, a failure goes unnoticed. Put sentences about the same mechanism into one group, so that one person can check them together. Where several say the same, take the clearest and leave the others out.
+
+You are not asked whether any of them is true.`
 
 export const CLERK = `You are given a description of a code change, written by whoever made it. Split it into separate claims that could turn out false when the software is run. Leave out intentions, opinions, thanks and descriptions of the diff itself. Keep each claim in the author's own terms, one sentence each, and do not judge any of them. Call \`file\` once with the list.`
 

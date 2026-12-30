@@ -4,7 +4,7 @@ import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
 import type { Part } from "../core/lots.ts"
 import type { Weighed } from "../core/weigh.ts"
-import type { Event, Finding, Gate, Reckoning, Stage, Statement, Tested } from "../flow/events.ts"
+import type { Event, Finding, Gate, Grade, Reckoning, Stage, Statement, Tested } from "../flow/events.ts"
 
 export type Entry = { born: number } & (
   | { kind: "home" }
@@ -60,7 +60,7 @@ export interface State {
   run?: Run
   docket: Map<string, Docketed>
   dismissed: number
-  salt: { planted: number; caught: number; at: number }
+  salt: { planted: number; caught: number; grades: Grade[]; at: number }
   holdings: Map<string, Holding>
   tokens: number
   model?: string
@@ -71,7 +71,7 @@ export const freshState = (now: number): State => ({
   entries: [{ kind: "home", born: now }],
   docket: new Map(),
   dismissed: 0,
-  salt: { planted: 0, caught: 0, at: 0 },
+  salt: { planted: 0, caught: 0, grades: [], at: 0 },
   holdings: new Map(),
   tokens: 0,
 })
@@ -140,6 +140,7 @@ export function absorb(state: State, event: Event, now: number): void {
       state.salt = {
         planted: event.planted,
         caught: event.caught,
+        grades: event.grades,
         at: event.caught > state.salt.caught ? now : state.salt.at,
       }
       return

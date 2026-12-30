@@ -1,6 +1,6 @@
 // One frame of the whole screen, as a function of what is known and the time.
 import type { Command } from "../commands.ts"
-import type { Finding } from "../flow/events.ts"
+import { type Finding, PLANTED } from "../flow/events.ts"
 import { Canvas } from "./canvas.ts"
 import { ashen, embers, heated, rule, rustBar, spinner } from "./effects.ts"
 import { drawEntry, drawFinding, NUMERALS, type Scene, STAGES, settlesAfter } from "./entries.ts"
@@ -241,7 +241,7 @@ function drawRun(run: Run, width: number, now: number, calm: boolean): Line[] {
     for (const [i, { name }] of STAGES.entries()) {
       const hue = i < at ? HUE.steel : i === at ? mix(HUE.rust, HUE.molten, glow) : HUE.soot
       strip.push(
-        ...line(width > 84 || i === at ? `${NUMERALS[i]} ${name.toUpperCase()}` : NUMERALS[i]!, ink(hue, i === at)),
+        ...line(width > 106 || i === at ? `${NUMERALS[i]} ${name.toUpperCase()}` : NUMERALS[i]!, ink(hue, i === at)),
       )
       if (i < STAGES.length - 1) strip.push(...line(i < at ? " ━━ " : " ── ", ink(i < at ? HUE.steel : HUE.rule)))
     }
@@ -344,7 +344,7 @@ function drawRail(
   if (state.dismissed > 0) put(line(`  ${state.dismissed} dismissed`, soot))
   y++
 
-  const { planted, caught, at } = state.salt
+  const { planted, caught, grades, at } = state.salt
   title("salt", planted > 0 ? `${caught} of ${planted}` : "")
   if (planted === 0) put(line("no defects planted yet", soot))
   else {
@@ -364,6 +364,7 @@ function drawRail(
       ]
     }).flat()
     put(crystals)
+    for (const g of grades) put(spread(line(PLANTED[g.kind], soot), line(`${g.caught} of ${g.planted}`, soot), width))
     for (const row of wrap("planted defects the readers noticed. It says what their silence is worth.", width, soot))
       put(row)
   }

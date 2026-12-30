@@ -21,6 +21,7 @@ An adversarial coding harness. It believes no document, no test and no previous 
 ${COMMANDS.map((c) => `  ripper ${c.usage.padEnd(24)} ${c.usage.length > 24 ? `\n${" ".repeat(34)}` : ""}${c.help}`).join("\n")}
   ripper doctor [--call]          say what is missing
 
+  --spend N     stop once the models have cost N dollars
   --json        print the result as JSON
   --calm        no motion
   --no-sandbox  let model-written commands run unconfined when bubblewrap is missing
@@ -41,12 +42,15 @@ async function main(argv: string[]): Promise<number> {
     const settings = await loadSettings(root)
     if (demo) settings.lot = 60
     if (flags.calm || process.env.NO_MOTION) settings.calm = true
+    if (flags.spend !== undefined) settings.spend = Number(flags.spend)
+    if (settings.spend !== undefined && (Number.isNaN(settings.spend) || settings.spend <= 0))
+      throw new Misuse("--spend takes a number above 0.")
     const stop = new AbortController()
     const context = (emit: RunContext["emit"], signal: AbortSignal): RunContext => ({
       root,
       settings,
       model: demo ? demoModel(process.stdout.isTTY ? 22 : 0) : (seat) => modelFor(settings, seat),
-      budget: new Budget(settings.tokens),
+      budget: new Budget(settings.tokens, settings.prices, settings.spend),
       jail: findJail(demo || flags["no-sandbox"] === true),
       signal,
       emit,
@@ -75,14 +79,15 @@ async function main(argv: string[]): Promise<number> {
           : "The terminal UI needs a terminal. Try ripper --help.",
       )
 
-    process.once("SIGINT", () => stop.abort())
+    // However it is told to stop, what it has found so far is still written to .ripper/runs.
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => stop.abort())
     const log = plainLog(
       (line) => process.stderr.write(`${line}\n`),
       process.stderr.isTTY && !process.env.NO_COLOR,
       process.env.RIPPER_VERBOSE !== undefined,
     )
     const ctx = context(log, stop.signal)
-    if (!demo) for (const seat of command.seats) modelFor(settings, seat)
+    if (!demo) for (const seat of command.seats({ words: rest, flags })) modelFor(settings, seat)
     const outcome = await command.run(ctx, { words: demo ? [] : rest, flags }).catch((error) => {
       if (stop.signal.aborted) return undefined
       throw error

@@ -5,6 +5,7 @@ import type { Receipt } from "../core/bench.ts"
 import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
 import type { Lot } from "../core/lots.ts"
+import type { DefectKind } from "../core/mutate.ts"
 import type { Probe } from "../core/probe.ts"
 import type { Charge, Ruling } from "../core/proof.ts"
 import type { Sealed } from "../core/seal.ts"
@@ -16,6 +17,8 @@ export type Stage =
   | "docs"
   | "hunt"
   | "confront"
+  | "oaths"
+  | "doors"
   | "prove"
   | "arbitrate"
   | "reckon"
@@ -29,14 +32,46 @@ export interface Finding {
   id: string
   accusation: Charge
   by: string
+  role: SeatName
+  /** A promise of the project's own that this breaks. For whoever reads the report: no judge is shown it. */
+  breaks?: { text: string; file: string; line: number }
   state: "accused" | "on-trial" | "proven" | "disputed" | "dismissed"
   ruling?: Ruling
   reason?: string
+  /** Not tried, because enough was shown around it already. */
+  aside?: true
+  /** The finding that this one repeats. */
+  sameAs?: string
   /** The run that printed the bug on untouched code. */
   receipt?: Sealed<Receipt>
   /** One plain sentence from the arbiter, who never saw the accuser's reasoning. */
   summary?: string
   severity?: "low" | "medium" | "high" | "critical"
+}
+
+/** What a person is shown for each kind of planted defect. */
+export const PLANTED: Record<DefectKind, string> = {
+  altered: "changed lines",
+  dropped: "removed statements",
+  unchecked: "removed checks",
+}
+
+/** How the readers did on one kind of planted defect. */
+export interface Grade {
+  kind: DefectKind
+  planted: number
+  caught: number
+}
+
+/** What became of a list: of the promises, or of the doors. */
+export interface Tried {
+  total: number
+  /** Those with an answer: a line that enforces it, a charge, or a reason why nothing has to. */
+  settled: number
+  /** Those with a charge that was shown by running the code. */
+  broken: number
+  /** Those that a limit kept off the list. */
+  left: number
 }
 
 export interface Reckoning {
@@ -46,8 +81,14 @@ export interface Reckoning {
   disputed: number
   planted: number
   caught: number
+  /** A kind that the readers never catch is one about which their silence says nothing. */
+  grades: Grade[]
   lotsRead: number
   lotsTotal: number
+  promises: Tried
+  doors: Tried
+  /** Charges that were not tried, because enough was shown around them already. */
+  aside: number
   lies: number
   /** What the verdict rests on, in one or two sentences. */
   because: string
@@ -83,7 +124,7 @@ export type Event =
   | { type: "finding"; finding: Finding }
   | { type: "lots"; lots: Lot[] }
   | { type: "read"; path: string; from: number; to: number }
-  | { type: "salt"; planted: number; caught: number }
+  | { type: "salt"; planted: number; caught: number; grades: Grade[] }
   | { type: "progress"; done: number; total: number; what: string }
   | { type: "lies"; lies: Lie[] }
   | { type: "weighed"; result: Weighed }

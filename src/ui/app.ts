@@ -1,7 +1,7 @@
 // Joins the keyboard, the commands and the frame.
 import { basename } from "node:path"
 import manifest from "../../package.json" with { type: "json" }
-import { COMMANDS, readArgs } from "../commands.ts"
+import { COMMANDS, type Outcome, readArgs } from "../commands.ts"
 import { modelFor, type Settings } from "../config.ts"
 import { Ledger } from "../core/ledger.ts"
 import { survey } from "../core/tree.ts"
@@ -96,18 +96,13 @@ export async function openTerminal({ root, settings, demo, context }: TerminalOp
     begin(state, words, Date.now())
     const say = (text: string, tone: "plain" | "warn" | "bad") =>
       state.entries.push({ kind: "words", text, tone, born: Date.now() })
-    const command = COMMANDS.find((c) => c.name === name)
     running = new AbortController()
     try {
-      if (!command) throw new Error(`There is no command called /${name}. Type / to see them.`)
       const ctx = context((event) => {
         absorb(state, event, Date.now())
         redraw()
       }, running.signal)
-      const outcome = await command.run(
-        ctx,
-        name === "ask" ? { words: [words.replace(/^\/ask\s+/, "")], flags: {} } : readArgs(rest),
-      )
+      const outcome = await carryOut(ctx, name, name === "ask" ? words.replace(/^\/ask\s+/, "") : rest)
       // An audit's verdict has said it all. The audit inside a build has not.
       const spoken = name === "audit" && state.entries.at(-1)?.kind === "reckoning"
       if (running.signal.aborted) say("Stopped.", "warn")
@@ -290,6 +285,16 @@ export async function openTerminal({ root, settings, demo, context }: TerminalOp
   return code
 }
 
+/** Runs what was typed. A question is one text, and everything else has words and flags. */
+async function carryOut(ctx: RunContext, name: string, said: string | string[]): Promise<Outcome> {
+  const command = COMMANDS.find((c) => c.name === name)
+  if (!command) throw new Error(`There is no command called /${name}. Type / to see them.`)
+  const args = typeof said === "string" ? { words: [said], flags: {} } : readArgs(said)
+  if (args.flags.spend !== undefined)
+    throw new Error("--spend is set when starting ripper, not inside a terminal command.")
+  return command.run(ctx, args)
+}
+
 /** Picks up what an earlier session proved here, so the docket and the ledger are not empty. */
 async function remember({ state }: View, root: string): Promise<void> {
   const tree = await survey(root)
@@ -299,7 +304,9 @@ async function remember({ state }: View, root: string): Promise<void> {
   if (!report || report.tree !== tree.print) return
   for (const finding of report.findings)
     if (finding.state !== "dismissed") state.docket.set(finding.id, { finding, at: 0 })
-  state.salt = { planted: report.reckoning.planted, caught: report.reckoning.caught, at: 0 }
+  const { planted, caught, grades } = report.reckoning
+  // A report from before the kinds were told apart has none.
+  state.salt = { planted, caught, grades: grades ?? [], at: 0 }
 }
 
 function settingsModel(settings: Settings): string {

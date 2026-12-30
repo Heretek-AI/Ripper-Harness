@@ -3,12 +3,12 @@ import { join } from "node:path"
 import { Bench } from "../core/bench.ts"
 import { type Holding, Ledger } from "../core/ledger.ts"
 import { fire, strayFile } from "../core/probe.ts"
-import { pathsOf, survey } from "../core/tree.ts"
+import { PRODUCT, pathsOf, survey } from "../core/tree.ts"
 import { veil } from "../core/veil.ts"
 import { ORACLE } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { list, look, object, PROBE_SCHEMA, readProbe, run, search } from "../seats/tools.ts"
-import { testimonyFor } from "./audit.ts"
+import { testimonyFor } from "./confront.ts"
 import { blindBench, decrees, ground, type RunContext } from "./context.ts"
 import type { Statement } from "./events.ts"
 
@@ -17,7 +17,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
   emit({ type: "stage", stage: "ask", note: question })
   const tree = await survey(ctx.root)
   const ledger = await Ledger.open(ctx.root)
-  const code = pathsOf(tree, "source", "config")
+  const code = pathsOf(tree, ...PRODUCT)
   const whole = () => Bench.raise({ ...ground(ctx), paths: tree.files.map((f) => f.path) })
   const probeOf = (value: unknown) => {
     const input = object(value, "probe")
@@ -168,12 +168,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     async run(input) {
       const path = text(input, "path").replace(/^\.\//, "")
       if (!surveyed(path)) return { content: `There is no ${path}.`, failed: true }
-      const said = await testimonyFor(tree, {
-        id: "",
-        files: [{ path, from: 1, lines: 0, whole: true }],
-        lines: 0,
-        risk: 0,
-      })
+      const said = await testimonyFor(tree, path)
       return said.map((s) => `[${s.file}:${s.line}] ${s.text}`).join("\n") || "Nobody has said anything about it."
     },
   }

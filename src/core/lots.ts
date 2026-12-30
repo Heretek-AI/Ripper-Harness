@@ -4,10 +4,11 @@
 // times the recall when each group of files got a session of its own.
 import { dirname, join, normalize } from "node:path"
 import { familyOf } from "./lex.ts"
+import { grouped, type Piece, piecesOf } from "./outline.ts"
 import type { Tree } from "./tree.ts"
 import { pathsOf } from "./tree.ts"
 
-/** A file, or a stretch of one that is too long for a single reader. */
+/** A file, or a stretch of one that is too long for a single reader. A lot can hold several stretches of one file. */
 export interface Part {
   path: string
   from: number
@@ -67,8 +68,13 @@ export async function cutLots(tree: Tree, scope: string[] = [], size = 900): Pro
     if (!pending.delete(seed)) continue
     if (measure(seed) <= size) gather(seed)
     else
-      for (const { from, lines } of stretches(texts.get(seed)!, size))
-        add([{ path: seed, from, lines, whole: false }], lines)
+      for (const group of grouped(piecesOf(seed, texts.get(seed)!, size), size)) {
+        const parts = stretchesOf(seed, group)
+        add(
+          parts,
+          parts.reduce((sum, part) => sum + part.lines, 0),
+        )
+      }
   }
   return lots.sort((a, b) => b.risk - a.risk).map((lot, i) => ({ ...lot, id: `L${String(i + 1).padStart(2, "0")}` }))
 }
@@ -80,35 +86,13 @@ export const stretch = (text: string, { from, lines }: Part): string =>
     .slice(from - 1, from - 1 + lines)
     .join("\n")
 
-/** Where a share that starts at `at` had best end: where the code is least indented. */
-function seamAfter(all: string[], at: number, size: number): number {
-  const left = all.length - at
-  if (left <= size) return all.length
-  // Aiming at equal shares keeps the last one from being a stub.
-  const share = Math.ceil(left / Math.ceil(left / size))
-  let best = Number.POSITIVE_INFINITY
-  let end = at + share
-  for (let n = at + Math.ceil(share / 2); n <= at + size; n++) {
-    const line = all[n]!
-    if (!line.trim() || /^\s*([)\]}]|end\b)/.test(line)) continue
-    // A comment belongs to what follows it, so a line after a gap is the better place.
-    const cost = /^\s*/.exec(line)![0].length * 2 + (all[n - 1]!.trim() ? 1 : 0)
-    if (cost > best) continue
-    best = cost
-    end = n
-  }
-  return end
-}
-
-/** Cuts a long file so that as few functions as possible are torn apart. */
-function stretches(text: string, size: number): { from: number; lines: number }[] {
-  const all = text.split("\n")
-  const parts: { from: number; lines: number }[] = []
-  let at = 0
-  while (at < all.length) {
-    const end = seamAfter(all, at, size)
-    parts.push({ from: at + 1, lines: end - at })
-    at = end
+/** Pieces that follow each other are read as one. */
+function stretchesOf(path: string, pieces: Piece[]): Part[] {
+  const parts: Part[] = []
+  for (const { from, to } of pieces) {
+    const last = parts.at(-1)
+    if (last && last.from + last.lines === from) last.lines += to - from + 1
+    else parts.push({ path, from, lines: to - from + 1, whole: false })
   }
   return parts
 }

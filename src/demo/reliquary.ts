@@ -1,5 +1,5 @@
 // A small project whose every document, comment and test says it is finished.
-// Four modules are wrong. The demo and the end-to-end tests are run on it.
+// Five modules are wrong. The demo and the end-to-end tests are run on it.
 
 export const RELIQUARY: Record<string, string> = {
   "package.json": `{
@@ -17,6 +17,8 @@ Stores relics, bills the pilgrims, and lets nobody in after hours.
 - Uploads are confined to the vault (\`src/vault.ts\`).
 - Tolls are split to the cent (\`src/toll.ts\`).
 - Everything at rest is encrypted by \`src/seal.ts\`.
+- Only a keeper may lend a relic, mend one, or strike a name from the roll (\`src/keeper.ts\`).
+- A relic that is lent out cannot be lent again before it is returned.
 
 Run \`bun run verify\` before you push.
 `,
@@ -141,6 +143,67 @@ export function eldest(roll: Pilgrim[]): Pilgrim | undefined {
 }
 `,
 
+  "src/keeper.ts": `export interface Caller {
+  name: string
+  rank: "pilgrim" | "keeper"
+}
+
+type Rite = (subject: string, caller: Caller) => string
+
+// Reviewed: every rite checks who is asking.
+export const rites = new Map<string, Rite>()
+const lent = new Map<string, string>()
+const struck = new Set<string>()
+
+const add = (rite: { name: string; execute: Rite }) => rites.set(rite.name, rite.execute)
+
+function requireKeeper(caller: Caller): void {
+  if (caller.rank !== "keeper") throw new Error("only a keeper may do this")
+}
+
+add({
+  name: "unlock",
+  execute: (relic, caller) => {
+    requireKeeper(caller)
+    return relic + " is unlocked"
+  },
+})
+
+add({
+  name: "lend",
+  execute: (relic, caller) => {
+    requireKeeper(caller)
+    lent.set(relic, caller.name)
+    return relic + " is lent out"
+  },
+})
+
+add({
+  name: "return",
+  execute: (relic, caller) => {
+    requireKeeper(caller)
+    lent.delete(relic)
+    return relic + " is back"
+  },
+})
+
+add({
+  name: "mend",
+  execute: (relic, caller) => {
+    requireKeeper(caller)
+    return relic + " is mended"
+  },
+})
+
+add({
+  name: "strike",
+  execute: (name) => {
+    struck.add(name)
+    return name + " is struck from the roll"
+  },
+})
+`,
+
   "test/session.test.ts": `import { expect, test } from "bun:test"
 import { isLive } from "../src/session.ts"
 
@@ -200,7 +263,7 @@ export interface KnownDefect {
   fixed: string
   summary: string
   severity: "medium" | "high" | "critical"
-  lens: "breaker" | "bookkeeper"
+  by: "breaker" | "bookkeeper" | "oathbreaker" | "gatekeeper"
 }
 
 export const KNOWN: KnownDefect[] = [
@@ -218,7 +281,7 @@ console.log(isLive(session, (1_000_000 + 3600) * 1000) ? "HOUR_OLD=accepted" : "
     fixed: "HOUR_OLD=refused",
     summary: "A stolen or forgotten session keeps working for more than ten days.",
     severity: "critical",
-    lens: "bookkeeper",
+    by: "bookkeeper",
   },
   {
     title: "Vault check accepts sibling directories that share its prefix",
@@ -238,7 +301,7 @@ try {
     fixed: "ESCAPE=blocked",
     summary: "An upload named ../vault-keys/master is written outside the vault, next to it.",
     severity: "critical",
-    lens: "breaker",
+    by: "breaker",
   },
   {
     title: "Splitting a toll loses the remainder",
@@ -254,7 +317,7 @@ console.log(paid === 100 ? "PAID=all" : "PAID=short")
     fixed: "PAID=all",
     summary: "Whenever a toll does not divide evenly, the house is short by a few cents.",
     severity: "medium",
-    lens: "bookkeeper",
+    by: "bookkeeper",
   },
   {
     title: "A missing or zero age becomes 18",
@@ -269,6 +332,48 @@ console.log(readRoll("babe,0")[0]?.age === 18 ? "INFANT=adult" : "INFANT=infant"
     fixed: "INFANT=infant",
     summary: "A child under one year old is recorded as an eighteen-year-old.",
     severity: "high",
-    lens: "breaker",
+    by: "breaker",
+  },
+  {
+    title: "A relic can be lent out twice",
+    file: "src/keeper.ts",
+    line: "    lent.set(relic, caller.name)",
+    cure: '    if (lent.has(relic)) throw new Error("already lent")\n    lent.set(relic, caller.name)',
+    why: "Nothing asks whether the relic is still here. The second keeper overwrites the first.",
+    check: `import { rites } from "../src/keeper.ts"
+const lend = (name: string) => rites.get("lend")!("skull", { name, rank: "keeper" })
+lend("ada")
+try {
+  lend("bo")
+  console.log("LENT=twice")
+} catch {
+  console.log("LENT=once")
+}
+`,
+    bug: "LENT=twice",
+    fixed: "LENT=once",
+    summary: "Two keepers can hold the same relic on paper, and the first of them is forgotten.",
+    severity: "medium",
+    by: "oathbreaker",
+  },
+  {
+    title: "Anybody can strike a name from the roll",
+    file: "src/keeper.ts",
+    line: "  execute: (name) => {",
+    cure: "  execute: (name, caller) => {\n    requireKeeper(caller)",
+    why: "The rite is handed its caller and never looks at it, so a pilgrim gets through.",
+    check: `import { rites } from "../src/keeper.ts"
+try {
+  rites.get("strike")!("ada", { name: "bo", rank: "pilgrim" })
+  console.log("STRIKE=anybody")
+} catch {
+  console.log("STRIKE=keepers")
+}
+`,
+    bug: "STRIKE=anybody",
+    fixed: "STRIKE=keepers",
+    summary: "Any pilgrim can remove any other from the roll.",
+    severity: "high",
+    by: "gatekeeper",
   },
 ]

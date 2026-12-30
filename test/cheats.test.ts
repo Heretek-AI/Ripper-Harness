@@ -2,11 +2,13 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { Bench, findJail } from "../src/core/bench.ts"
+import { doorsIn } from "../src/core/doors.ts"
 import { type Accusation, prove, type Ruling } from "../src/core/proof.ts"
 import { veil } from "../src/core/veil.ts"
 import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, showing } from "../src/demo/script.ts"
 import { ask } from "../src/flow/ask.ts"
+import { mends, type Planted } from "../src/flow/plant.ts"
 import { readCharge, readRepro } from "../src/seats/tools.ts"
 import { stand } from "./reliquary.ts"
 
@@ -128,6 +130,30 @@ test("a seat cannot have the harness read for it what lies outside the project",
   })
   expect(await ask(s, "Who is there?")).toMatchObject([{ backing: "rust" }])
   expect(said[0]).toContain("There is no")
+})
+
+test("a cure that restores a missing check only in a comment has found nothing", () => {
+  const was = "  if (!isOwner(caller)) throw new Error()"
+  const hole = { kind: "unchecked", file: "a.ts", line: 2, was, text: "function drop(id) {\n\n  rows.delete(id)\n}" }
+  const heals = (text: string) =>
+    mends({ ...honest, cure: { start: 2, end: 2, text } }, { ...hole, caught: false } as unknown as Planted)
+  expect([heals(was), heals(`// ${was}`)]).toEqual([true, false])
+})
+
+test("a door is found however its function was wrapped", () => {
+  const text = `class A { save() { return 1 } }
+function save(req) { check(req) }
+app.post("/bound", save.bind(this))
+app.post("/wrapped", guarded(logged(save)))
+app.post("/limited", { limit: 5 }, save)`
+  const checks = doorsIn("a.ts", text).map((door) => [door.name, door.habits.some((h) => h.includes("check"))])
+  expect(checks).toEqual([
+    ["/bound", true],
+    ["/wrapped", true],
+    ["/limited", true],
+  ])
+  const python = `@app.route("/strike", methods=["POST"])\n@login_required\ndef strike():\n    pass\n`
+  expect(doorsIn("a.py", python)).toMatchObject([{ name: "/strike", habits: ["carries `@login_required`"] }])
 })
 
 /** What is a comment, and what only looks like one. A gap stands for everything withheld. */

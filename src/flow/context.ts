@@ -2,11 +2,12 @@
 import type { SeatName, Settings } from "../config.ts"
 import { Bench, type Jail, NoJail } from "../core/bench.ts"
 import { Ledger } from "../core/ledger.ts"
-import { pathsOf, type Tree } from "../core/tree.ts"
+import { type Kind, PRODUCT, pathsOf, type Tree } from "../core/tree.ts"
 import { veil } from "../core/veil.ts"
 import type { Model } from "../model/types.ts"
 import type { Budget } from "../seats/run.ts"
 import type { Emit } from "./events.ts"
+import { type Planted, withDefects } from "./plant.ts"
 
 export interface RunContext {
   root: string
@@ -26,12 +27,16 @@ export function ground({ root, jail, modules, signal }: Pick<RunContext, "root" 
   return { root, jail, signal, ...(modules && { modules }) }
 }
 
-/** Code without its commentary, tests, documents or history. */
-export const blindBench = (ctx: RunContext, tree: Tree): Promise<Bench> =>
+/** Code without its commentary, tests, documents or history, and with whatever was planted in this copy. */
+export const blindBench = (
+  ctx: RunContext,
+  tree: Tree,
+  { kinds = PRODUCT, planted = [] }: { kinds?: Kind[]; planted?: Planted[] } = {},
+): Promise<Bench> =>
   Bench.raise({
     ...ground(ctx),
-    paths: pathsOf(tree, "source", "config"),
-    rewrite: (path, original) => veil(path, original).text,
+    paths: pathsOf(tree, ...kinds),
+    rewrite: (path, original) => veil(path, withDefects(path, original, planted)).text,
   })
 
 /** What the owner has said, for the end of a brief. The one voice nobody here has to test. */

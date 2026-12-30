@@ -43,11 +43,13 @@ export const STAGES: { stage: Stage; name: string }[] = [
   { stage: "docs", name: "words" },
   { stage: "hunt", name: "hunt" },
   { stage: "confront", name: "confront" },
+  { stage: "oaths", name: "oaths" },
+  { stage: "doors", name: "doors" },
   { stage: "prove", name: "prove" },
   { stage: "arbitrate", name: "judge" },
   { stage: "reckon", name: "reckon" },
 ]
-export const NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII"]
+export const NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"]
 
 /** Each row of an entry lights up this much later than the one above it. */
 const ROW_DELAY = 45
@@ -94,7 +96,11 @@ export function drawEntry(entry: Entry, scene: Scene): Line[] {
       )
       return [
         [],
-        ...fresh([n < 0 ? fit(title, width) : spread(title, line(`${NUMERALS[n]} / VII`, ink(HUE.soot)), width)]),
+        ...fresh([
+          n < 0
+            ? fit(title, width)
+            : spread(title, line(`${NUMERALS[n]} / ${NUMERALS[STAGES.length - 1]}`, ink(HUE.soot)), width),
+        ]),
       ]
     }
     case "lies":
@@ -296,6 +302,9 @@ function verdictCard(finding: Finding, width: number, age: number): Line[] {
   const body = [
     head,
     ...wrap(finding.summary ?? a.title, inner, ink(HUE.bone, true)),
+    ...(finding.breaks
+      ? wrap(`${finding.breaks.file}:${finding.breaks.line} promises: ${finding.breaks.text}`, inner, ink(HUE.brass))
+      : []),
     ...code.map((row) => fit(line(row, ink(HUE.ash)), inner)),
     ...(proven
       ? wrap(finding.reason ?? "", inner, ink(HUE.soot))
