@@ -136,12 +136,13 @@ export function wrap(text: string, room: number, ink: Ink = {}): Line[] {
   for (const paragraph of text.split("\n")) {
     let row: Line = []
     for (const word of paragraph.split(/(?<=\s)/)) {
-      const [last = [], ...full] = chop(line(word, ink), width).reverse()
+      const pieces = chop(line(word, ink), width)
+      const last = pieces.pop()!
       if (row.length > 0 && row.length + line(word.trimEnd()).length > width) {
         out.push(row)
         row = []
       }
-      out.push(...full.reverse())
+      out.push(...pieces)
       row = [...row, ...last]
     }
     out.push(row)

@@ -170,13 +170,11 @@ function examine(doc: string, text: string, facts: Facts): Lie[] {
     // Another project's environment variable is not ours to find, so constants must carry one of our prefixes.
     if (name && !facts.words.has(name) && (code.endsWith("()") || facts.prefixes.has(name.split("_")[0]!)))
       accuse(m.at, "symbol", code, "that name appears nowhere in the code")
-    for (const run of code.matchAll(
-      /(?:^|&&\s*|\n\s*|\$ )(npm|pnpm|yarn|bun)\s+run\s+([\w:-]+(?:\.[\w:-]+)*)(?![\w/]|\.\w)/g,
-    )) {
-      const script = run[2]!
+    for (const run of code.matchAll(/(?:^|&&|\n|\$)[ \t]*(npm|pnpm|yarn|bun)[ \t]+run[ \t]+(\S+)/g)) {
+      const script = run[2]!.replace(/[.,;]$/, "")
       // Bun also runs a file by its name.
-      const known = facts.scripts.has(script) || (run[1] === "bun" && resolves(script.replace(/^\.\//, "")))
-      if (facts.hasPackageJson && !script.startsWith("-") && !known)
+      const known = facts.scripts.has(script) || (run[1] === "bun" && resolves(script))
+      if (facts.hasPackageJson && /^\w[\w:.-]*$/.test(script) && !known)
         accuse(m.at + run.index, "script", `${run[1]} run ${script}`, "no package.json declares that script")
     }
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )make\s+([a-z][\w-]*)/g))
