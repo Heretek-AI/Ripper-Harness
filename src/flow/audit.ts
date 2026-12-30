@@ -8,7 +8,7 @@ import { basename, join } from "node:path"
 import { Bench, inBatches } from "../core/bench.ts"
 import { crossExamine, type Lie } from "../core/docs.ts"
 import { type Holding, Ledger } from "../core/ledger.ts"
-import { cutLots, importsOf, type Lot } from "../core/lots.ts"
+import { cutLots, importsOf, type Lot, type Part, stretch } from "../core/lots.ts"
 import { type Defect, defectsIn, shuffled } from "../core/mutate.ts"
 import { fire } from "../core/probe.ts"
 import { type Accusation, applyCure, objection, prove, type Raise } from "../core/proof.ts"
@@ -120,7 +120,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "hunter",
         model: ctx.model("hunter"),
         system: LENSES[lens],
-        brief: `Your lot, ${lot.lines} lines:\n${lot.files.map((f) => `- ${f.path} (${f.lines} lines)`).join("\n")}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
+        brief: `Your lot, ${lot.lines} lines:\n${lot.files.map((f) => `- ${placeOf(f)}`).join("\n")}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
         tools: [
           look(bench, eyes),
           search(bench, code),
@@ -131,10 +131,10 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
               ? { content: `You have used all ${MAX_ACCUSATIONS} accusations.`, failed: true }
               : charge(a),
           ),
-          rest("Close your case. Refused until you have looked at every file in your lot.", () => {
+          rest("Close your case. Refused until you have looked at all of your lot.", () => {
             const unread = eyes.unread(lot.files)
             return unread.length > 0
-              ? `You have not read: ${unread.join(", ")}. Look at all of each file first.`
+              ? `You have not read: ${unread.map(placeOf).join(", ")}. Look at all of it first.`
               : undefined
           }),
         ],
@@ -186,7 +186,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "confronter",
         model: ctx.model("confronter"),
         system: CONFRONTER,
-        brief: `Files:\n${lot.files.map((f) => `- ${f.path}`).join("\n")}\n\nStatements:\n${statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")}`,
+        brief: `Files:\n${lot.files.map((f) => `- ${placeOf(f)}`).join("\n")}\n\nStatements:\n${statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")}`,
         tools: [
           look(bench),
           search(bench, code),
@@ -398,7 +398,9 @@ export function reckon(
 
 async function plant(root: string, lot: Lot, count: number, seed: string): Promise<Planted[]> {
   const options = await Promise.all(
-    lot.files.map(async (f) => defectsIn(f.path, await Bun.file(join(root, f.path)).text(), 6, seed, true)),
+    lot.files.map(async (f) =>
+      defectsIn(f.path, await Bun.file(join(root, f.path)).text(), 6, seed, true, [f.from, f.from + f.lines - 1]),
+    ),
   )
   const chosen: Defect[] = []
   for (const defect of shuffled(options.flat(), `${seed}${lot.id}`)) {
@@ -428,22 +430,40 @@ function transplant(original: string, body: string, defect: Defect): string {
   return out.join("\n")
 }
 
+const placeOf = ({ path, from, lines, whole }: Part): string =>
+  whole ? `${path} (${lines} lines)` : `${path}, lines ${from}-${from + lines - 1} (${lines} lines)`
+
 const ASSERTIVE =
   /\b(always|never|must|only|cannot|can't|guarantee\w*|ensure\w*|safe\w*|valid\w*|return\w*|throw\w*|reject\w*|null|undefined|empty|at most|at least|exactly|already|atomic\w*|sanitiz\w*|escap\w*|TODO|FIXME|HACK|assum\w*)\b/gi
 const MAX_STATEMENTS = 40
+/** Names nobody would write by accident: with a capital or an underscore inside. */
+const DECLARED = /\b(?:function|class|const|let|def|fn|func|interface|type|enum)\s+([A-Za-z$]\w*(?:[a-z][A-Z]|_)\w*)/g
 
 /** Everything anybody has said about a lot: its comments, the names of its tests, and documents that mention it. */
 export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   const read = (path: string) => Bun.file(join(tree.root, path)).text()
   const inLot = new Set(lot.files.map((f) => f.path))
   const statements: Testimony[] = []
-  for (const { path } of lot.files) statements.push(...veil(path, await read(path)).withheld)
+  const declared = new Set<string>()
+  for (const part of lot.files) {
+    const body = await read(part.path)
+    const said = veil(part.path, body).withheld
+    const inside = ({ line }: Testimony) => line >= part.from && line < part.from + part.lines
+    statements.push(...(part.whole ? said : said.filter(inside)))
+    if (!part.whole) for (const [, name] of stretch(body, part).matchAll(DECLARED)) declared.add(name!)
+  }
+  // Tests and documents speak of whole files. Of a stretch, only those that name something declared there are heard.
+  const partial = lot.files.some((f) => !f.whole)
+  const names = lot.files.map((f) => basename(f.path))
+  const concerns = (words: string) =>
+    partial ? (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word)) : undefined
   const sources = new Set(pathsOf(tree, "source"))
   for (const path of pathsOf(tree, "test")) {
     const body = await read(path)
     if (!importsOf(path, body, sources).some((target) => inLot.has(target))) continue
     for (const m of body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g))
-      statements.push({ file: path, line: body.slice(0, m.index).split("\n").length, text: `Test: ${m[2]}` })
+      if (concerns(m[2]!) !== false)
+        statements.push({ file: path, line: body.slice(0, m.index).split("\n").length, text: `Test: ${m[2]}` })
     for (const m of body.matchAll(/^\s*def (test_\w{6,})/gm))
       statements.push({
         file: path,
@@ -451,10 +471,9 @@ export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
         text: `Test: ${m[1]!.replaceAll("_", " ")}`,
       })
   }
-  const names = lot.files.map((f) => basename(f.path))
   for (const path of pathsOf(tree, "word"))
     for (const [i, line] of (await read(path)).split("\n").entries())
-      if (names.some((name) => line.includes(name)))
+      if (concerns(line) ?? names.some((name) => line.includes(name)))
         statements.push({ file: path, line: i + 1, text: line.replace(/^[\s#>*|-]+/, "").trim() })
   const weight = (s: Testimony) => s.text.match(ASSERTIVE)?.length ?? 0
   return statements

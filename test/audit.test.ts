@@ -80,6 +80,38 @@ test("silence from readers who found what was planted is a clean verdict", async
   expect((await audit(t)).reckoning.verdict).toBe("blind")
 })
 
+test("a file too long for one reader is shared out, and nobody answers for another's part", async () => {
+  const refusals: string[] = []
+  const honest: Script = function* (brief) {
+    const [, path, from, to] = /- (\S+), lines (\d+)-(\d+)/.exec(brief)!
+    yield { calls: [{ name: "look", input: { path, from, to } }] }
+    const [answer] = yield { calls: [{ name: "rest", input: { summary: "" } }] }
+    refusals.push(answer!.content)
+  }
+  await using s = await stand({ hunter: honest, confronter: honest })
+  const tolls = Array.from({ length: 40 }, (_, i) => [
+    `/** Toll${i} is never negative. */`,
+    `export function tollFor${i}(n: number) {`,
+    `  return n > ${i} && n < 90 ? n + 1 : 0`,
+    "}",
+    "",
+  ])
+  await s.write("src/long.ts", tolls.flat().join("\n"))
+  const { salt } = await audit(s, { scope: ["src/long.ts"] })
+  const parts = s.events.flatMap((e) => (e.type === "lots" ? e.lots.flatMap((l) => l.files) : []))
+  const inOrder = parts.toSorted((a, b) => a.from - b.from)
+  expect(inOrder.length).toBeGreaterThan(3)
+  // Every line belongs to one part, and no function is torn in two.
+  let next = 1
+  for (const { from, lines } of inOrder) {
+    expect([from, from % 5]).toEqual([next, 1])
+    next += lines
+  }
+  expect(next - 1).toBe(tolls.flat().length)
+  expect(refusals).toEqual([])
+  for (const { from, lines } of parts) expect(salt.some((d) => d.line >= from && d.line < from + lines)).toBe(true)
+})
+
 test("one defect charged twice is proven once", async () => {
   const again = {
     ...KNOWN[1]!,

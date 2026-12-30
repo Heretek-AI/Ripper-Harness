@@ -1,12 +1,15 @@
 // The tools seats share. All of them act on a bench, so nothing here can touch
 // the real repository, and nothing the bench lacks can be read through them.
 import type { Bench } from "../core/bench.ts"
+import type { Part } from "../core/lots.ts"
 import type { Probe } from "../core/probe.ts"
 import type { Accusation } from "../core/proof.ts"
 import { grep } from "./grep.ts"
 import { integer, type SeatTool, text } from "./run.ts"
 
 const LOOK_LINES = 500
+/** A longer line is data. Whoever needs the rest can print it with a command. */
+const LINE_CHARS = 2_000
 const RUN_CHARS = 12_000
 const HITS = 80
 
@@ -20,9 +23,12 @@ export class Eyes {
     for (let n = from; n <= to; n++) lines.add(n)
     this.seen.set(path, lines)
   }
-  /** Files of which more than a tenth was never displayed. */
-  unread(files: { path: string; lines: number }[]): string[] {
-    return files.filter((f) => (this.seen.get(f.path)?.size ?? 0) < f.lines * 0.9).map((f) => f.path)
+  /** Parts of which more than a tenth was never displayed. */
+  unread(parts: Part[]): Part[] {
+    return parts.filter(({ path, from, lines }) => {
+      const seen = [...(this.seen.get(path) ?? [])].filter((n) => n >= from && n < from + lines)
+      return seen.length < lines * 0.9
+    })
   }
 }
 
@@ -46,7 +52,9 @@ export function look(bench: Bench, eyes?: Eyes): SeatTool {
       const from = Math.max(1, integer(input, "from", 1))
       const to = Math.min(lines.length, integer(input, "to", lines.length), from + LOOK_LINES - 1)
       eyes?.see(path, from, to)
-      const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${line.trimEnd()}`)
+      const clip = (line: string) =>
+        line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)} (${line.length - LINE_CHARS} more characters)` : line
+      const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${clip(line.trimEnd())}`)
       return `${body.join("\n")}${to < lines.length ? `\n(${lines.length - to} more lines)` : ""}`
     },
   }

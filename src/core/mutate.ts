@@ -61,7 +61,15 @@ const OPERATORS: Operator[] = [
 ]
 
 /** Up to `limit` defects that still parse and really change the program, in an order fixed by `seed`. */
-export function defectsIn(path: string, text: string, limit: number, seed: string, subtleOnly = false): Defect[] {
+export function defectsIn(
+  path: string,
+  text: string,
+  limit: number,
+  seed: string,
+  subtleOnly = false,
+  /** Only in these lines, first and last. */
+  within: [number, number] = [1, Number.POSITIVE_INFINITY],
+): Defect[] {
   const family = familyOf(path)
   if (!family || family === "markup" || family === "css") return []
   const { zones } = lex(text, family)
@@ -87,6 +95,7 @@ export function defectsIn(path: string, text: string, limit: number, seed: strin
     if (zones[start] !== CODE || zones[end - 1] !== CODE) continue
     if (whole && family === "python" && continued(text, zones, start)) continue
     const line = lineAt(text, start + match[0].length - match[0].trimStart().length)
+    if (line < within[0] || line > within[1]) continue
     const before = lines[line - 1]!.trim()
     if (/^(import|export \* |package |use |from |type |interface )/.test(before)) continue
     const mutated = text.slice(0, start) + to + text.slice(end)

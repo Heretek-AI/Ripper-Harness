@@ -168,7 +168,12 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     async run(input) {
       const path = text(input, "path").replace(/^\.\//, "")
       if (!surveyed(path)) return { content: `There is no ${path}.`, failed: true }
-      const said = await testimonyFor(tree, { id: "", files: [{ path, lines: 0 }], lines: 0, risk: 0 })
+      const said = await testimonyFor(tree, {
+        id: "",
+        files: [{ path, from: 1, lines: 0, whole: true }],
+        lines: 0,
+        risk: 0,
+      })
       return said.map((s) => `[${s.file}:${s.line}] ${s.text}`).join("\n") || "Nobody has said anything about it."
     },
   }
