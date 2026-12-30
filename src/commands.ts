@@ -1,0 +1,258 @@
+// Every command, once. The shell and the terminal UI both run this table, so
+// `ripper audit src` and `/audit src` cannot drift apart.
+import { parseArgs } from "node:util"
+import { Ledger } from "./core/ledger.ts"
+import { ask } from "./flow/ask.ts"
+import { audit, lastReport } from "./flow/audit.ts"
+import { checkDocs, checkLedger, checkTests } from "./flow/checks.ts"
+import { accountOfPull, accountOfRange, testClaims } from "./flow/claims.ts"
+import type { RunContext } from "./flow/context.ts"
+import { applyPatch, build, type Forged, fix, patchPath } from "./flow/forge.ts"
+
+/** 0: nothing speaks against it. 1: something was shown to be wrong. 2: the run is no evidence either way. */
+export type Exit = 0 | 1 | 2
+
+export interface Outcome {
+  exit: Exit
+  /** For --json. */
+  data: unknown
+  /** The last word, for a person. */
+  words: string
+}
+
+export interface Command {
+  name: string
+  usage: string
+  help: string
+  /** Needs a language model. */
+  model: boolean
+  run: (ctx: RunContext, args: Args) => Promise<Outcome>
+}
+
+export interface Args {
+  words: string[]
+  flags: { [name: string]: string | boolean | undefined }
+}
+
+export class Misuse extends Error {}
+
+const FLAGS = {
+  lots: { type: "string" },
+  pr: { type: "string" },
+  range: { type: "string" },
+  file: { type: "string" },
+  reforge: { type: "boolean" },
+  json: { type: "boolean" },
+  calm: { type: "boolean" },
+  "no-sandbox": { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean" },
+} as const
+
+export function readArgs(argv: string[]): Args {
+  try {
+    const { values, positionals } = parseArgs({ args: argv, options: FLAGS, allowPositionals: true })
+    return { words: positionals, flags: values }
+  } catch (error) {
+    throw new Misuse((error as Error).message)
+  }
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+export const COMMANDS: Command[] = [
+  {
+    name: "audit",
+    usage: "audit [paths] [--lots N]",
+    help: "Hunt for defects blind, prove them by running them, and grade the readers",
+    model: true,
+    async run(ctx, { words, flags }) {
+      const lots = flags.lots === undefined ? undefined : Number(flags.lots)
+      if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
+      const report = await audit(ctx, { scope: words, ...(lots && { lots }) })
+      const { verdict, because } = report.reckoning
+      return { exit: verdict === "clean" ? 0 : verdict === "guilty" ? 1 : 2, data: report, words: because }
+    },
+  },
+  {
+    name: "claims",
+    usage: "claims --pr N | --range a..b | --file note.md --range a..b",
+    help: "Test what a pull request, a commit or a handoff note says about itself",
+    model: true,
+    async run(ctx, { flags }) {
+      if (flags.pr === undefined && flags.range === undefined)
+        throw new Misuse("Name the change: --pr 12, or --range main..HEAD.")
+      const account =
+        flags.pr === undefined
+          ? await accountOfRange(ctx.root, String(flags.range))
+          : await accountOfPull(ctx.root, Number(flags.pr))
+      if (flags.file) account.text = await Bun.file(String(flags.file)).text()
+      const tested = await testClaims(ctx, account)
+      const tally = (state: string) => tested.filter((t) => t.state === state).length
+      return {
+        exit: tally("false") > 0 ? 1 : tally("holds") + tally("unchanged") > 0 ? 0 : 2,
+        data: tested,
+        words: `${tally("holds")} hold, ${tally("false")} false, ${tally("unchanged")} already true before, ${tally("untested")} untested.`,
+      }
+    },
+  },
+  {
+    name: "tests",
+    usage: "tests [paths]",
+    help: "Find out which tests can fail at all",
+    model: false,
+    async run(ctx, { words }) {
+      const weighed = await checkTests(ctx, words)
+      const dead = weighed.filter((w) => w.weight === "dead-weight")
+      const shadowed = weighed.filter((w) => w.weight === "shadowed")
+      const lines = [...dead, ...shadowed].reduce((sum, w) => sum + w.lines, 0)
+      return {
+        exit: dead.length > 0 || weighed.some((w) => w.weight === "failing") ? 1 : 0,
+        data: weighed,
+        words:
+          dead.length + shadowed.length === 0
+            ? "Every test weighed here catches something the others miss."
+            : `${count(dead.length, "test file")} caught nothing and ${shadowed.length} caught nothing new: ${lines} lines you could cut.`,
+      }
+    },
+  },
+  {
+    name: "docs",
+    usage: "docs",
+    help: "Check documents against the repository, without a model",
+    model: false,
+    async run(ctx) {
+      const lies = await checkDocs(ctx)
+      return {
+        exit: lies.length > 0 ? 1 : 0,
+        data: lies,
+        words:
+          lies.length === 0
+            ? "No document contradicts the repository."
+            : `${count(lies.length, "statement")} in the documents ${lies.length === 1 ? "is" : "are"} false.`,
+      }
+    },
+  },
+  {
+    name: "ledger",
+    usage: "ledger [--reforge]",
+    help: "Show what is still known, or put every rusted answer to the code again",
+    model: false,
+    async run(ctx, { flags }) {
+      const holdings = await checkLedger(ctx, flags.reforge === true)
+      const tally = (temper: string) => holdings.filter((h) => h.temper === temper).length
+      return {
+        exit: 0,
+        data: holdings,
+        words:
+          holdings.length === 0
+            ? "Nothing is known yet."
+            : `${tally("forged")} forged, ${tally("rusted")} rusted, ${tally("hearsay")} hearsay, ${tally("slag")} no longer true.`,
+      }
+    },
+  },
+  {
+    name: "ask",
+    usage: 'ask "question"',
+    help: "Ask about the code. Every statement in the answer shows what backs it",
+    model: true,
+    async run(ctx, { words }) {
+      if (words.length === 0) throw new Misuse("Ask something.")
+      const statements = await ask(ctx, words.join(" "))
+      const backed = statements.filter((s) => s.backing !== "rust").length
+      return {
+        exit: backed > 0 ? 0 : 2,
+        data: statements,
+        words:
+          statements.length === 0
+            ? "No answer was given."
+            : `${backed} of ${count(statements.length, "statement")} came with evidence that holds.`,
+      }
+    },
+  },
+  {
+    name: "fix",
+    usage: "fix <id>",
+    help: "Repair a proven defect in a copy, and hand over the patch",
+    model: true,
+    async run(ctx, { words }) {
+      const report = await lastReport(ctx.root)
+      const proven = report?.findings.filter((f) => f.state === "proven" || f.state === "disputed") ?? []
+      const finding = proven.find((f) => f.id === words[0])
+      if (!finding)
+        throw new Misuse(
+          proven.length === 0
+            ? "No proven defects on record. Run an audit first."
+            : `Name one of: ${proven.map((f) => `${f.id} (${f.accusation.title})`).join("; ")}`,
+        )
+      return handOver(await fix(ctx, finding))
+    },
+  },
+  {
+    name: "build",
+    usage: 'build "task"',
+    help: "Write the checks first, then the code, then audit the result",
+    model: true,
+    async run(ctx, { words }) {
+      if (words.length === 0) throw new Misuse("Say what to build.")
+      return handOver(await build(ctx, words.join(" ")))
+    },
+  },
+  {
+    name: "apply",
+    usage: "apply <id>",
+    help: "Put a patch from fix or build into your tree",
+    model: false,
+    async run(ctx, { words }) {
+      const patch = Bun.file(patchPath(ctx.root, words[0] ?? ""))
+      if (!/^[0-9a-f]+$/.test(words[0] ?? "") || !(await patch.exists()))
+        throw new Misuse("Name a patch that fix or build handed over.")
+      await applyPatch(ctx.root, await patch.text())
+      return { exit: 0, data: { applied: words[0] }, words: "Applied." }
+    },
+  },
+  {
+    name: "decree",
+    usage: 'decree ["text"]',
+    help: "State something no agent may question, or list what you have stated",
+    model: false,
+    async run(ctx, { words }) {
+      const ledger = await Ledger.open(ctx.root)
+      if (words.length > 0) await ledger.decree(words.join(" "))
+      const decrees = ledger.decrees()
+      return {
+        exit: 0,
+        data: decrees,
+        words: decrees.map((d) => `- ${d.text}`).join("\n") || "You have decreed nothing.",
+      }
+    },
+  },
+]
+
+function handOver(forged: Forged): Outcome {
+  if (forged.files.length === 0) return { exit: 2, data: forged, words: "The smith handed nothing over." }
+  const failed = forged.gates.filter((g) => !g.passed)
+  if (failed.length > 0)
+    return {
+      exit: 1,
+      data: forged,
+      words: `Not sound: ${failed.map((g) => g.name).join("; ")}. The patch is kept as ${forged.id} if you want to look.`,
+    }
+  const next = `Nothing in your tree has changed yet: apply ${forged.id} puts it there.`
+  const verdict = forged.audit?.reckoning.verdict
+  if (verdict === "guilty") {
+    const found = forged.audit!.findings.filter((f) => f.state === "proven" || f.state === "disputed")
+    return {
+      exit: 1,
+      data: forged,
+      words: `Every gate passed, but the audit then proved this in the changed files: ${found.map((f) => f.accusation.title).join("; ")}. ${next}`,
+    }
+  }
+  if (verdict === "blind")
+    return {
+      exit: 2,
+      data: forged,
+      words: `Every gate passed. The audit of the changed files was blind, so it found nothing and that means nothing. ${next}`,
+    }
+  return { exit: 0, data: forged, words: `Sound. ${next}` }
+}

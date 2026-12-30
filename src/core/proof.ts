@@ -1,0 +1,129 @@
+// How an accusation becomes a proven defect. No model takes part.
+//
+//   1. The cited lines must exist, word for word.
+//   2. The repro prints BUG on the untouched code.
+//   3. With the accused lines replaced by the cure, it prints FIXED instead.
+//   4. On a reformatted twin of the file (same program, different text) it still prints BUG.
+//   5. Asked again, both ways, it never changes its mind.
+//
+// Step 3 is what a fabricated repro cannot do: `echo BUG` never turns into FIXED,
+// and a cure that merely breaks the file never prints FIXED. Step 4 catches a
+// repro that greps the source for a string instead of running it.
+import type { Bench, Receipt } from "./bench.ts"
+import { familyOf } from "./lex.ts"
+import { blurred, type Echo, fire, type Probe, steady, strayFile } from "./probe.ts"
+import type { Sealed } from "./seal.ts"
+import { compile, veil } from "./veil.ts"
+
+export interface Accusation {
+  title: string
+  file: string
+  lines: [number, number]
+  /** The accused code, copied verbatim. */
+  excerpt: string
+  /** How it fails and who gets hurt. */
+  why: string
+  repro: Probe & { bug: string; fixed: string }
+  /** Replacement for lines start..end of the accused file. */
+  cure: { start: number; end: number; text: string }
+}
+
+export type Ruling = "proven" | "misquoted" | "inadmissible" | "no-signal" | "flaky" | "not-causal" | "reads-text"
+
+export interface Verdict {
+  ruling: Ruling
+  reason: string
+  receipts: Sealed<Receipt>[]
+}
+
+/** Raises a fresh bench of the tree under judgement, with files optionally rewritten. */
+export type Raise = (rewrite?: (path: string, text: string) => string) => Promise<Bench>
+
+const squash = (text: string) => text.replace(/\s+/g, "")
+
+/** Why this accusation cannot be heard at all, or undefined. `original` is the accused file as it is on disk. */
+export function objection(
+  accusation: Accusation,
+  original: string | undefined,
+): { ruling: Ruling; reason: string } | undefined {
+  const { file, lines, excerpt, repro, cure } = accusation
+  const misquoted = (reason: string) => ({ ruling: "misquoted" as const, reason })
+  const inadmissible = (reason: string) => ({ ruling: "inadmissible" as const, reason })
+  if (original === undefined) return misquoted(`${file} does not exist.`)
+  const all = veil(file, original).text.split("\n")
+  if (lines[0] < 1 || lines[1] < lines[0] || lines[1] > all.length)
+    return misquoted(`${file} has ${all.length} lines; ${lines.join("-")} is not a range in it.`)
+  if (lines[1] - lines[0] > 60) return misquoted("Cite 60 lines or fewer. Point at the defect, not the file.")
+  const cited = squash(all.slice(lines[0] - 1, lines[1]).join("\n"))
+  if (squash(excerpt).length < 8 || !cited.includes(squash(excerpt)))
+    return misquoted(`The excerpt is not in ${file}:${lines.join("-")}. Copy the code exactly.`)
+  const badProbe = strayFile(repro) ?? blurred(repro.bug, repro.fixed)
+  if (badProbe) return inadmissible(badProbe)
+  if (cure.start < 1 || cure.end < cure.start || cure.end > all.length)
+    return inadmissible(`The cure must replace a range of lines inside ${file}.`)
+  if (cure.end < lines[0] - 40 || cure.start > lines[1] + 40)
+    return inadmissible("The cure must touch the accused code, not something far from it.")
+  if (cure.text.includes(repro.fixed))
+    return inadmissible("The cure contains the words the repro looks for. The repro must judge behaviour.")
+  return undefined
+}
+
+export async function prove(accusation: Accusation, original: string | undefined, raise: Raise): Promise<Verdict> {
+  const refused = objection(accusation, original)
+  if (refused) return { ...refused, receipts: [] }
+  const { file, repro } = accusation
+  const receipts: Sealed<Receipt>[] = []
+  const trial = async (rewrite?: (text: string) => string): Promise<Echo> => {
+    const echo = await fire(repro, () => raise(rewrite && ((path, text) => (path === file ? rewrite(text) : text))))
+    receipts.push(echo.receipt)
+    return echo
+  }
+  const ruled = (ruling: Ruling, reason: string): Verdict => ({ ruling, reason, receipts })
+  const ending = ({ receipt }: Echo) => `exit ${receipt.exit}${receipt.timedOut ? ", timed out" : ""}`
+
+  const first = await trial()
+  if (first.said(repro.fixed)) return ruled("no-signal", `The untouched code already prints "${repro.fixed}".`)
+  if (!first.said(repro.bug))
+    return ruled("no-signal", `The untouched code never printed "${repro.bug}" (${ending(first)}).`)
+
+  const cured = await trial((text) => applyCure(text, accusation.cure))
+  if (cured.said(repro.bug))
+    return ruled(
+      "not-causal",
+      "The bug is still reported after the accused lines were replaced, so they are not the cause.",
+    )
+  if (!cured.said(repro.fixed))
+    return ruled(
+      "not-causal",
+      `With the cure applied the repro never printed "${repro.fixed}" (${ending(cured)}): it broke rather than passed.`,
+    )
+
+  const twin = twinOf(file, original!)
+  if (twin !== undefined && !(await trial(() => twin)).said(repro.bug))
+    return ruled(
+      "reads-text",
+      "The bug disappears when the file is only reformatted, so the repro inspects the text instead of running the code.",
+    )
+
+  const same = await steady(first, async () => {
+    const [raw, mended] = [await trial(), await trial((text) => applyCure(text, accusation.cure))]
+    return raw.said(repro.bug) && !raw.said(repro.fixed) && mended.said(repro.fixed) && !mended.said(repro.bug)
+  })
+  if (!same) return ruled("flaky", "The same repro gave different answers on the same code when it was asked again.")
+  return ruled(
+    "proven",
+    `Always printed "${repro.bug}" on the untouched code and "${repro.fixed}" once cured, in ${receipts.length} runs.`,
+  )
+}
+
+export function applyCure(text: string, cure: Accusation["cure"]): string {
+  const lines = text.split("\n")
+  lines.splice(cure.start - 1, cure.end - cure.start + 1, ...cure.text.replace(/\n$/, "").split("\n"))
+  return lines.join("\n")
+}
+
+/** The same program written differently. Only for languages Bun can print; undefined elsewhere. */
+export function twinOf(path: string, text: string): string | undefined {
+  if (familyOf(path) !== "js" || /x$/.test(path) || text.startsWith("#!")) return undefined
+  return compile(path, text)
+}

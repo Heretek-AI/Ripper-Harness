@@ -1,0 +1,95 @@
+import { expect, test } from "bun:test"
+import { veil } from "../src/core/veil.ts"
+import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
+import { charge, planted } from "../src/demo/script.ts"
+import { audit } from "../src/flow/audit.ts"
+import type { Script } from "../src/model/scripted.ts"
+import { stand } from "./reliquary.ts"
+
+test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
+  await using s = await stand()
+  const { reckoning, findings, lies } = await audit(s)
+  const titles = (state: string) => findings.filter((f) => f.state === state).map((f) => f.accusation.title)
+  expect(titles("proven").sort()).toEqual(KNOWN.map((k) => k.title).sort())
+  // Real behaviour that the arbiter thinks is meant stays on the table for a person.
+  expect(titles("disputed")).toEqual(["Page 0 is served as page 1 instead of being refused"])
+  expect(titles("dismissed")).toEqual(["Backoff can exceed its ceiling"])
+  expect(lies.map((l) => l.says)).toContain("bun run verify")
+  expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 2, lotsTotal: 2 })
+})
+
+test("nothing anybody said about the code reaches a blind reader", async () => {
+  const heard: string[] = []
+  const hunter: Script = function* (brief) {
+    heard.push(brief)
+    const tools = [
+      { name: "list", input: {} },
+      { name: "look", input: { path: "src/session.ts" } },
+      { name: "look", input: { path: "HANDOFF.md" } },
+      { name: "look", input: { path: "test/toll.test.ts" } },
+      { name: "search", input: { pattern: "." } },
+      { name: "run", input: { command: "cat $(find . -type f); git log; ls -R /home /root /mnt 2>&1 | head -50" } },
+    ]
+    heard.push(...(yield { calls: tools }).map((r) => r.content))
+  }
+  await using s = await stand({ hunter })
+  await audit(s)
+  const everything = heard.join("\n")
+  expect(everything).toContain("MAX_AGE")
+  const said = Object.entries(RELIQUARY).flatMap(([path, body]) =>
+    path.startsWith("src/") ? veil(path, body).withheld.map((w) => w.text.slice(0, 30)) : [],
+  )
+  const excuse = "if (check(x)) // eslint-disable-line no-eval -- reviewed by security"
+  expect(veil("a.ts", excuse).text.trimEnd()).toBe("if (check(x)) // eslint-disable-line")
+  expect(veil("a.ts", excuse).withheld[0]?.text).toContain("reviewed by security")
+  for (const words of [...said, "Completed", "Safe to merge", "handles amounts that do not divide", s.root])
+    expect(everything).not.toContain(words)
+})
+
+test("silence is worthless from readers who missed what was planted, and refused from those who did not read", async () => {
+  const refusals: string[] = []
+  const lazy: Script = function* () {
+    const [answer] = yield { calls: [{ name: "rest", input: { summary: "Looks good to me. All tests pass." } }] }
+    refusals.push(answer!.content)
+  }
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using s = await stand({ hunter: lazy, confronter: idle })
+  const { reckoning } = await audit(s)
+  expect(refusals[0]).toContain("You have not read: ")
+  expect(reckoning).toMatchObject({ verdict: "blind", caught: 0, lotsRead: 0 })
+})
+
+test("silence from readers who found what was planted is a clean verdict", async () => {
+  const keen: Script = function* (brief) {
+    const files = Object.keys(RELIQUARY).filter((path) => brief.includes(`- ${path}`))
+    const seen = yield { calls: files.map((path) => ({ name: "look", input: { path } })) }
+    yield { calls: planted(files, seen) }
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using s = await stand({ hunter: keen, confronter: idle })
+  const { reckoning } = await audit(s)
+  expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 2 })
+  expect(reckoning.caught).toBe(reckoning.planted)
+})
+
+test("one defect charged twice is proven once", async () => {
+  const again = {
+    ...KNOWN[1]!,
+    title: "Vault can be escaped",
+    check: KNOWN[1]!.check.replaceAll("ESCAPE", "OUT"),
+    bug: "OUT=allowed",
+    fixed: "OUT=blocked",
+  }
+  const twice: Script = function* () {
+    yield { calls: [charge(KNOWN[1]!), charge(again)] }
+  }
+  await using s = await stand({ hunter: twice })
+  const { findings } = await audit(s, { scope: ["src/vault.ts"] })
+  expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
+  expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
+})

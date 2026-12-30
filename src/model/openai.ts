@@ -1,0 +1,177 @@
+// Any endpoint that speaks OpenAI's chat completions: OpenCode, OpenRouter,
+// DeepSeek, Ollama, LM Studio, vLLM and OpenAI itself.
+import {
+  type Call,
+  type Conversation,
+  type Model,
+  ModelError,
+  type OpenOptions,
+  parseInput,
+  type Turn,
+} from "./types.ts"
+
+interface WireMessage {
+  role: "system" | "user" | "assistant" | "tool"
+  content: string | null
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]
+  tool_call_id?: string
+  /** Some reasoning models refuse the next turn of a tool loop unless this is sent back. */
+  reasoning_content?: string
+}
+
+interface Chunk {
+  choices?: {
+    delta?: {
+      content?: string | null
+      reasoning_content?: string | null
+      tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
+    }
+    finish_reason?: string | null
+  }[]
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    prompt_tokens_details?: { cached_tokens?: number }
+    prompt_cache_hit_tokens?: number
+  }
+  error?: { message?: string }
+}
+
+const RETRIES = 4
+
+export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
+  return {
+    id,
+    open({ system, tools, signal, onText }: OpenOptions): Conversation {
+      const messages: WireMessage[] = [{ role: "system", content: system }]
+      const wireTools = tools.map((t) => ({
+        type: "function",
+        function: { name: t.name, description: t.description, parameters: t.schema },
+      }))
+
+      /** Nothing is added to the transcript until a turn is complete, so a stream that breaks off can simply be asked for again. */
+      const next = async (attempt = 1): Promise<Turn> => {
+        try {
+          return await turnOnce()
+        } catch (error) {
+          if (signal.aborted) throw error
+          const failure = error instanceof ModelError ? error : new ModelError(id, (error as Error).message, true)
+          if (!failure.transient || attempt >= 3) throw failure
+          return next(attempt + 1)
+        }
+      }
+      const turnOnce = async (): Promise<Turn> => {
+        const body = JSON.stringify({
+          model: name,
+          messages,
+          stream: true,
+          stream_options: { include_usage: true },
+          ...(wireTools.length > 0 && { tools: wireTools }),
+          ...(effort && { reasoning_effort: effort }),
+        })
+        const response = await post(id, `${url}/chat/completions`, body, key, signal)
+        const calls: { id: string; name: string; args: string }[] = []
+        const turn: Turn = { text: "", calls: [], stop: "done", usage: { input: 0, cached: 0, output: 0 } }
+        let reasoning = ""
+        for await (const data of events(response.body!)) {
+          const chunk = JSON.parse(data) as Chunk
+          if (chunk.error) throw new ModelError(id, chunk.error.message ?? "the stream failed", true)
+          if (chunk.usage) {
+            const cached = chunk.usage.prompt_tokens_details?.cached_tokens ?? chunk.usage.prompt_cache_hit_tokens ?? 0
+            turn.usage = {
+              input: (chunk.usage.prompt_tokens ?? 0) - cached,
+              cached,
+              output: chunk.usage.completion_tokens ?? 0,
+            }
+          }
+          const choice = chunk.choices?.[0]
+          if (!choice) continue
+          if (choice.delta?.content) {
+            turn.text += choice.delta.content
+            onText?.(choice.delta.content)
+          }
+          reasoning += choice.delta?.reasoning_content ?? ""
+          for (const part of choice.delta?.tool_calls ?? []) {
+            const at = part.index ?? Math.max(0, calls.length - (part.id ? 0 : 1))
+            const slot = calls[at] ?? { id: "", name: "", args: "" }
+            calls[at] = slot
+            slot.id ||= part.id ?? ""
+            slot.name += part.function?.name ?? ""
+            slot.args += part.function?.arguments ?? ""
+          }
+          if (choice.finish_reason === "length") turn.stop = "cut"
+          if (choice.finish_reason === "content_filter") turn.stop = "refused"
+        }
+        const made = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${messages.length}_${i}` }))
+        messages.push({
+          role: "assistant",
+          content: turn.text || null,
+          ...(reasoning && { reasoning_content: reasoning }),
+          ...(made.length > 0 && {
+            tool_calls: made.map((c) => ({
+              id: c.id,
+              type: "function" as const,
+              function: { name: c.name, arguments: c.args || "{}" },
+            })),
+          }),
+        })
+        turn.calls = made.map((c): Call => ({ id: c.id, name: c.name, ...parseInput(c.args) }))
+        if (turn.calls.length > 0 && turn.stop === "done") turn.stop = "calls"
+        return turn
+      }
+
+      return {
+        say(text) {
+          messages.push({ role: "user", content: text })
+          return next()
+        },
+        answer(results, note) {
+          for (const r of results)
+            messages.push({ role: "tool", tool_call_id: r.id, content: r.failed ? `ERROR: ${r.content}` : r.content })
+          if (note) messages.push({ role: "user", content: note })
+          return next()
+        },
+      }
+    },
+  }
+}
+
+async function post(
+  id: string,
+  url: string,
+  body: string,
+  key: string | undefined,
+  signal: AbortSignal,
+): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(key && { authorization: `Bearer ${key}` }) },
+      body,
+      signal,
+    }).catch((error: Error) => {
+      if (signal.aborted) throw error
+      return error
+    })
+    if (response instanceof Response && response.ok && response.body) return response
+    const transient = response instanceof Error || response.status === 429 || response.status >= 500
+    const detail =
+      response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
+    if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
+    const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
+    await Bun.sleep(asked > 0 ? Math.min(asked, 60) * 1000 : 500 * 2 ** attempt)
+  }
+}
+
+async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  let buffer = ""
+  const decoder = new TextDecoder()
+  for await (const bytes of body) {
+    buffer += decoder.decode(bytes, { stream: true })
+    for (let at = buffer.indexOf("\n"); at !== -1; at = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, at).trim()
+      buffer = buffer.slice(at + 1)
+      if (line.startsWith("data:") && !line.endsWith("[DONE]")) yield line.slice(5).trim()
+    }
+  }
+}
