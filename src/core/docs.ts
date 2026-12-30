@@ -171,8 +171,10 @@ function examine(doc: string, text: string, facts: Facts): Lie[] {
     if (name && !facts.words.has(name) && (code.endsWith("()") || facts.prefixes.has(name.split("_")[0]!)))
       accuse(m.at, "symbol", code, "that name appears nowhere in the code")
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )(npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)(?![\w/])/g)) {
-      const script = run[2]!
-      if (facts.hasPackageJson && !script.startsWith("-") && !script.includes(".") && !facts.scripts.has(script))
+      const script = run[2]!.replace(/\.+$/, "")
+      // Bun also runs a file by its name.
+      const known = facts.scripts.has(script) || (run[1] === "bun" && resolves(script.replace(/^\.\//, "")))
+      if (facts.hasPackageJson && !script.startsWith("-") && !known)
         accuse(m.at + run.index, "script", `${run[1]} run ${script}`, "no package.json declares that script")
     }
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )make\s+([a-z][\w-]*)/g))

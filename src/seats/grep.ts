@@ -10,26 +10,35 @@ const WORKER = String.raw`onmessage = ({ data: { source, files, most } }) => {
     return postMessage(error.message)
   }
   const hits = []
-  for (const { path, body } of files) {
+  for (const { path, body } of files)
     for (const [i, line] of body.split("\n").entries())
-      if (pattern.test(line)) hits.push(path + ":" + (i + 1) + ": " + line.trim().slice(0, 200))
-    if (hits.length > most) break
-  }
+      if (pattern.test(line) && hits.push(path + ":" + (i + 1) + ": " + line.trim().slice(0, 200)) > most)
+        return postMessage(hits)
   postMessage(hits)
 }`
 
-/** Lines that match, as `path:line: text`. Stops soon after `most`. */
-export async function grep(source: string, files: { path: string; body: string }[], most: number): Promise<string[]> {
+type Batch = { path: string; body: string }[]
+
+/** Lines that match, as `path:line: text`. One more than `most` says that there are more. */
+export async function grep(source: string, batches: AsyncIterable<Batch>, most: number): Promise<string[]> {
   const url = URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" }))
   const worker = new Worker(url)
-  let timer: Timer | undefined
-  try {
-    return await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("That expression takes too long. Write a simpler one.")), LIMIT_MS)
+  let late = () => {}
+  const timer = setTimeout(() => late(), LIMIT_MS)
+  const search = (files: Batch, most: number) =>
+    new Promise<string[]>((resolve, reject) => {
+      late = () => reject(new Error("That expression takes too long. Write a simpler one."))
       worker.onmessage = ({ data }) => (typeof data === "string" ? reject(new Error(data)) : resolve(data))
       worker.onerror = ({ message }) => reject(new Error(message))
       worker.postMessage({ source, files, most })
     })
+  const hits: string[] = []
+  try {
+    for await (const files of batches) {
+      hits.push(...(await search(files, most - hits.length)))
+      if (hits.length > most) break
+    }
+    return hits
   } finally {
     clearTimeout(timer)
     worker.terminate()

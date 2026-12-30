@@ -129,14 +129,14 @@ export function drawFrame(view: View, width: number, height: number, clock: numb
     for (const entry of state.entries) {
       const old = kept.get(entry)
       const size = sizeOf(entry)
-      if (old && old.width === width && old.size === size) {
+      if (old && old.width === column && old.size === size) {
         rows.push(...old.rows)
         continue
       }
       const drawn = drawEntry(entry, scene)
       rows.push(...drawn)
       if (now - entry.born > settlesAfter(entry, drawn.length) && !(entry.kind === "plate" && state.run))
-        kept.set(entry, { width, size, rows: drawn })
+        kept.set(entry, { width: column, size, rows: drawn })
       else if (!calm) moving = true
     }
   const overflow = Math.max(0, rows.length - room)

@@ -43,7 +43,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     }
     if (input.cite) {
       const cite = object(input.cite, "cite")
-      const where = text(cite, "file")
+      const where = text(cite, "file").replace(/^\.\//, "")
       const wrong = surveyed(where) ? await misquote(join(tree.root, where), cite) : `there is no ${where}`
       return wrong
         ? { text: said, backing: "rust", note: wrong }
@@ -153,7 +153,10 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
       if (!known) return { content: "There is no such question.", failed: true }
       const now = await ledger.reforge(known.claim, tree, ctx.jail, ctx.signal)
       emit({ type: "holding", holding: now })
-      return now.temper === "forged" ? printed(now) : "It prints something else now. Find out for yourself."
+      if (now.temper === "forged") return printed(now)
+      return now.temper === "slag"
+        ? "It prints something else now. Find out for yourself."
+        : "Its command noticed none of the defects planted in those files, so it proves nothing. Find out for yourself."
     },
   }
 

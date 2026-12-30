@@ -83,7 +83,14 @@ async function main(argv: string[]): Promise<number> {
     )
     const ctx = context(log, stop.signal)
     if (!demo) for (const seat of command.seats) modelFor(settings, seat)
-    const outcome = await command.run(ctx, { words: demo ? [] : rest, flags })
+    const outcome = await command.run(ctx, { words: demo ? [] : rest, flags }).catch((error) => {
+      if (stop.signal.aborted) return undefined
+      throw error
+    })
+    if (!outcome || stop.signal.aborted) {
+      console.error("Stopped before the end, so there is no verdict.")
+      return 2
+    }
     if (flags.json) console.log(JSON.stringify(outcome.data, null, 2))
     else console.log(tame(outcome.words))
     return outcome.exit

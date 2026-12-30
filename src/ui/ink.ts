@@ -101,14 +101,21 @@ export function line(text: string, ink: Ink = {}): Line {
 
 export const joined = (...parts: Line[]): Line => parts.flat()
 
+/** The first cells of a row. Half a wide character cannot be drawn, so a space takes its place. */
+function clip(content: Line, width: number): Line {
+  const kept = content.slice(0, width)
+  if (kept.length > 0 && content[width]?.c === "") kept.push({ ...kept.pop()!, c: " " })
+  return kept
+}
+
 export function fit(content: Line, width: number, ink: Ink = {}): Line {
   if (content.length <= width) return [...content, ...line(" ".repeat(width - content.length), ink)]
-  return [...content.slice(0, Math.max(0, width - 1)), { ...content[width - 1]!, c: "…" }]
+  return [...clip(content, Math.max(0, width - 1)), { ...content[width - 1]!, c: "…" }]
 }
 
 /** Puts one line at each end of a row. The left one gives way. */
 export const spread = (left: Line, right: Line, width: number): Line =>
-  [...fit(left, Math.max(0, width - right.length)), ...right].slice(0, width)
+  clip([...fit(left, Math.max(0, width - right.length)), ...right], width)
 
 export function wrap(text: string, room: number, ink: Ink = {}): Line[] {
   const width = Math.max(1, room)
@@ -122,14 +129,16 @@ export function wrap(text: string, room: number, ink: Ink = {}): Line[] {
         row = []
       }
       while (piece.length > width) {
-        out.push(piece.slice(0, width))
-        piece = piece.slice(width)
+        // A wide character goes to the next row whole. Where no row can hold one, a mark stands in for it.
+        const at = piece[width]!.c === "" ? width - 1 : width
+        out.push(at > 0 ? piece.slice(0, at) : [{ ...piece[0]!, c: "…" }])
+        piece = piece.slice(at || 2)
       }
       row = [...row, ...piece]
     }
     out.push(row)
   }
-  return out.map((row) => row.slice(0, width))
+  return out.map((row) => clip(row, width))
 }
 
 /** Uppercase with air between the letters, as the site sets its labels. */

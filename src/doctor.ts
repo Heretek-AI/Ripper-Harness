@@ -38,16 +38,11 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   }
   const tree = await survey(root)
   const runner = await testCommand(tree, settings.test)
-  const command = testFiles(tree)
-    .map((file) => runner?.(file))
-    .find(Boolean)
-  add(
-    "tests",
-    command !== undefined,
-    command
-      ? `one file runs with, for example: ${command}`
-      : 'cannot tell how to run one test file. Set "test" in .ripper/config.json',
-  )
+  const files = testFiles(tree)
+  const command = files.map((file) => runner?.(file)).find(Boolean)
+  if (command) add("tests", true, `one file runs with, for example: ${command}`)
+  else if (runner && files.length === 0) add("tests", true, "there are no test files here yet")
+  else add("tests", false, 'cannot tell how to run one test file. Set "test" in .ripper/config.json')
   return symptoms
 }
 

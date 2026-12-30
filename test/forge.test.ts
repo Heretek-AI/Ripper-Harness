@@ -16,6 +16,14 @@ test("a fix is judged by commands, and names the test that demanded the defect",
   const forged = await fix(s, findings.find((f) => f.accusation.title === KNOWN[2]!.title)!)
   expect(forged.sound).toBe(true)
   expect(forged.gates.map((g) => g.name)).toContain("test/toll.test.ts demanded the defect")
+  // The same fix, where the tests do not say what they ran.
+  await s.write(
+    "test/calm.test.ts",
+    'import { test } from "bun:test"\nimport "../src/toll.ts"\ntest("calm", () => {})\n',
+  )
+  s.settings.test = "bun test {file} 2>/dev/null >&2"
+  const untold = await fix(s, findings.find((f) => f.accusation.title === KNOWN[2]!.title)!)
+  expect(untold.gates.filter((g) => !g.passed).map((g) => g.name)).toEqual(["every test says how many passed"])
   expect(await Bun.file(join(s.root, "src/toll.ts")).text()).toBe(RELIQUARY["src/toll.ts"]!)
   await COMMANDS.find((c) => c.name === "apply")!.run(s, { words: [forged.id], flags: {} })
   expect(await Bun.file(join(s.root, "src/toll.ts")).text()).toContain(KNOWN[2]!.cure)

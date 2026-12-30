@@ -253,8 +253,8 @@ const HEREDOC = { shell: /^<<-?\s*(["']?)([A-Za-z_]\w*)\1/, other: /^<<[~-]?(["'
 class HashReader {
   private readonly zones: Uint8Array
   private readonly comments: Span[] = []
-  /** Open double quotes and parentheses. `"$(echo "x")"` nests one inside the other. */
-  private readonly open: ('"' | ")")[] = []
+  /** What will close the open double quotes, parentheses and braces. `"$(echo "x")"` nests one inside the other. */
+  private readonly open: ('"' | ")" | "}")[] = []
   private readonly heredocs: string[] = []
   private at = 0
 
@@ -272,13 +272,15 @@ class HashReader {
 
   private read(): Lexed | undefined {
     while (this.at < this.text.length) if (!this.step()) return undefined
-    return this.quotes && this.open.includes('"') ? undefined : { zones: this.zones, comments: this.comments }
+    const unclosed = this.open.some((close) => close !== ")")
+    return this.quotes && unclosed ? undefined : { zones: this.zones, comments: this.comments }
   }
 
   /** Returns false once the quotes cannot be right. */
   private step(): boolean {
     const ch = this.text[this.at]!
     if (this.open.at(-1) === '"') this.inQuotes(ch)
+    else if (this.open.at(-1) === "}") return this.inBraces(ch)
     else if (ch === "\n" && this.heredocs.length > 0) this.heredoc(this.heredocs.shift()!)
     else if (ch === "\\") this.at += 2
     else if (ch === "#") this.hash()
@@ -297,9 +299,26 @@ class HashReader {
 
   private inQuotes(ch: string): void {
     if (ch === '"') this.open.pop()
-    const command = this.shell && this.text.startsWith("$(", this.at)
-    if (command) this.open.push(")")
-    this.string(command || ch === "\\" ? 2 : 1)
+    if (!this.nests()) this.string(ch === "\\" ? 2 : 1)
+  }
+
+  /** What a shell puts in place of a missing variable is text, `#` and spaces too. */
+  private inBraces(ch: string): boolean {
+    // Between double quotes, a single one in here is an apostrophe.
+    if (ch === "'" && this.open.at(-2) !== '"') return this.single()
+    if (ch === "}") this.open.pop()
+    if (ch === '"') this.open.push('"')
+    if (!this.nests()) this.string(ch === "\\" ? 2 : 1)
+    return true
+  }
+
+  /** Enters `$(` or `${`, which start over inside whatever they are in. */
+  private nests(): boolean {
+    const opener = this.text.slice(this.at, this.at + 2)
+    if (!this.shell || !this.quotes || (opener !== "$(" && opener !== "${")) return false
+    this.open.push(opener === "$(" ? ")" : "}")
+    this.string(2)
+    return true
   }
 
   private single(): boolean {
@@ -336,6 +355,7 @@ class HashReader {
   }
 
   private code(ch: string): void {
+    if (this.text[this.at + 1] === "{" && this.nests()) return
     if (this.shell && ch === "(") this.open.push(")")
     if (this.shell && ch === ")" && this.open.at(-1) === ")") this.open.pop()
     this.at += ch === "<" ? this.redirect() : 1

@@ -93,8 +93,8 @@ export function openaiModel(id: string, name: string, url: string, key: string |
           const choice = chunk.choices?.[0]
           if (!choice) continue
           if (choice.delta?.content) {
+            onText?.(choice.delta.content, turn.text === "")
             turn.text += choice.delta.content
-            onText?.(choice.delta.content)
           }
           reasoning += choice.delta?.reasoning_content ?? ""
           for (const part of choice.delta?.tool_calls ?? []) {

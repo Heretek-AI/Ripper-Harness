@@ -3,9 +3,9 @@
 // The smith edits a copy. What decides is a set of gates it can neither see nor
 // edit: a check written before it started, the project's own tests run before
 // and after, and a trial for any test it wants to add. Its summary is not one of them.
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { Bench, inBatches } from "../core/bench.ts"
+import { Bench, inBatches, type Receipt } from "../core/bench.ts"
 import { ignored } from "../core/docs.ts"
 import { blurred, fire, type Probe, shown, strayFile } from "../core/probe.ts"
 import { type Accusation, applyCure } from "../core/proof.ts"
@@ -42,6 +42,9 @@ interface Check {
 type Changes = Map<string, Uint8Array | undefined>
 
 const ROUNDS = 4
+
+/** The one gate that no change to the code can open: it is about how the project runs its tests. */
+const COUNTED = "every test says how many passed"
 
 /** Repairs one proven defect. Its repro is the check. */
 export async function fix(ctx: RunContext, finding: Finding): Promise<Forged> {
@@ -216,7 +219,8 @@ async function forge(ctx: RunContext, brief: string, checks: Check[], accusation
       })
       if (forged.sound) return { content: "Every gate passed.", ends: true }
       const failures = gates.filter((g) => !g.passed).map((g) => `- ${g.name}: ${g.note}`)
-      return { content: `Not accepted.\n${failures.join("\n")}`, failed: true, ends: ++rounds >= ROUNDS }
+      const hopeless = gates.every((g) => g.passed || g.name === COUNTED)
+      return { content: `Not accepted.\n${failures.join("\n")}`, failed: true, ends: ++rounds >= ROUNDS || hopeless }
     },
   }
 
@@ -283,7 +287,9 @@ async function judge(
 
   const old = () => Bench.raise({ ...ground(ctx), paths })
   const patched = async (skip: string[] = []) => {
-    const bench = await Bench.raise({ ...ground(ctx), paths: paths.filter((path) => !changes.has(path)) })
+    // A changed file is copied first and then written over, so that a script stays executable.
+    const left = paths.filter((path) => !changes.has(path) || changes.get(path) !== undefined)
+    const bench = await Bench.raise({ ...ground(ctx), paths: left })
     for (const [path, body] of changes) if (body !== undefined && !skip.includes(path)) await bench.write(path, body)
     return bench
   }
@@ -353,6 +359,7 @@ async function judge(
     if (suite.length === 0) return
     const broken: string[] = []
     const enshrined: string[] = []
+    const mute: string[] = []
     let last = ""
     await inBatches(suite, ctx.settings.parallel, async (test) => {
       const passes = async (raise: () => Promise<Bench>) =>
@@ -361,7 +368,11 @@ async function judge(
       if (before.exit !== 0) return
       const after = await passes(() => patched())
       // Code can end the process early and take the tests with it, so a good exit is not enough.
-      if (after.exit === 0 && (passCount(after) ?? 0) >= (passCount(before) ?? 0)) return
+      const count = passCount(before)
+      if (after.exit === 0 && (count === undefined || (passCount(after) ?? 0) >= count)) {
+        if (count === undefined && !sameWords(before, after)) mute.push(test)
+        return
+      }
       // If the accuser's own cure breaks the test as well, the test was demanding the defect.
       const cured = () =>
         Bench.raise({
@@ -375,7 +386,13 @@ async function judge(
         last = shown(after, 1500)
       }
     })
-    const kept = suite.length - enshrined.length
+    if (mute.length > 0)
+      gate(
+        COUNTED,
+        false,
+        `${mute.join(", ")} ended well without saying what ran, so nobody would notice code that ends a test early. Set "test" in .ripper/config.json to a command that prints how many tests passed.`,
+      )
+    const kept = suite.length - enshrined.length - mute.length
     if (broken.length > 0) gate("no test that passed now fails", false, `${broken.join(", ")} passed before.\n${last}`)
     else if (kept > 0)
       gate(
@@ -392,6 +409,12 @@ async function judge(
   }
 }
 
+/** Whether two runs printed the same, numbers aside. Two that printed nothing show nothing. */
+function sameWords(a: Receipt, b: Receipt): boolean {
+  const words = ({ stdout, stderr }: Receipt) => `${stdout}${stderr}`.replace(/\d+/g, "0").trim()
+  return words(a) !== "" && words(a) === words(b)
+}
+
 /** Audits only what changed, in a copy that has the change in it, by readers who are told nothing about it. */
 async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> {
   const home = join(stateDir(), "snapshots")
@@ -401,7 +424,7 @@ async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> 
     const tree = await survey(ctx.root)
     for (const { path } of tree.files) {
       await mkdir(dirname(join(dir, path)), { recursive: true })
-      await Bun.write(join(dir, path), Bun.file(join(ctx.root, path)))
+      await copyFile(join(ctx.root, path), join(dir, path))
     }
     await applyPatch(dir, forged.patch)
     return await audit({ ...ctx, root: dir, modules: ctx.modules ?? ctx.root }, { scope: forged.files })

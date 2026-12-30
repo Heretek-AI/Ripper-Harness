@@ -83,7 +83,7 @@ Then run `ripper doctor --call`. It says what is missing.
 
 Exit codes suit CI: `0` nothing speaks against it, `1` something was shown to be wrong, `2` the run is no evidence either way, `3` it could not start. `--json` prints the result as JSON.
 
-An audit has three verdicts. `guilty` means something was proven. `clean` means nothing was, *and* the readers found at least half of what was planted, *and* every part was read by somebody who found some of it. Everything else is `blind`, which is not a pass.
+An audit has three verdicts. `guilty` means something was proven. `clean` means nothing was, *and* the readers found at least half of what was planted, *and* every part was read by somebody who found some of it, *and* its comments and tests were checked against the code. Everything else is `blind`, which is not a pass.
 
 ## Settings
 

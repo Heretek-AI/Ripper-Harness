@@ -41,8 +41,9 @@ export async function testClaims(ctx: RunContext, account: Account): Promise<Tes
   emit({ type: "stage", stage: "claims", note: `${claims.length} claims, each tested before and after the change` })
   const modules = ctx.modules ?? ctx.root
   const before = await snapshot(ctx.root, account.base)
-  const after = account.head ? await snapshot(ctx.root, account.head) : undefined
+  let after: string | undefined
   try {
+    if (account.head) after = await snapshot(ctx.root, account.head)
     const head: RunContext = after ? { ...ctx, root: after, modules } : ctx
     const [headTree, baseTree] = await Promise.all([survey(head.root), survey(before)])
     const tested: Tested[] = made

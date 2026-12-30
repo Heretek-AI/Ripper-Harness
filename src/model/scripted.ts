@@ -20,9 +20,9 @@ export function scriptedModel(id: string, script: Script, pace = 0): Model {
         const step = next()
         const move = step.done ? { calls: [] } : step.value
         const say = move.say ?? ""
-        for (const word of pace > 0 ? say.split(/(?<= )/) : [say]) {
+        for (const [i, word] of (pace > 0 ? say.split(/(?<= )/) : [say]).entries()) {
           if (options.signal.aborted) throw new ModelError(id, "stopped")
-          options.onText?.(word)
+          options.onText?.(word, i === 0)
           if (pace > 0) await Bun.sleep(pace * (0.5 + Math.random()))
         }
         if (pace > 0) await Bun.sleep(pace * 6 * Math.random())

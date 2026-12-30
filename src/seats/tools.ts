@@ -67,12 +67,12 @@ export function search(bench: Bench, paths: string[]): SeatTool {
     brief: (i) => `/${i.pattern}/${i.under ? ` in ${i.under}` : ""}`,
     async run(input) {
       const under = typeof input.under === "string" ? input.under.replace(/^\.\//, "") : ""
-      const files = await Promise.all(
-        paths
-          .filter((path) => path.startsWith(under))
-          .map(async (path) => ({ path, body: await bench.read(path).catch(() => "") })),
-      )
-      const hits = await grep(text(input, "pattern"), files, HITS)
+      const chosen = paths.filter((path) => path.startsWith(under))
+      const read = async (path: string) => ({ path, body: await bench.read(path).catch(() => "") })
+      async function* batches() {
+        for (let i = 0; i < chosen.length; i += 100) yield Promise.all(chosen.slice(i, i + 100).map(read))
+      }
+      const hits = await grep(text(input, "pattern"), batches(), HITS)
       if (hits.length > HITS) return `${hits.slice(0, HITS).join("\n")}\n(more than ${HITS} hits; narrow the pattern)`
       return hits.join("\n") || "No hits."
     },

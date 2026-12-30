@@ -73,7 +73,12 @@ test("nobody can write themselves a proof or a decree", async () => {
   await ledger.reforge(await ledger.record(claim), await survey(s.root), s.jail)
   await ledger.decree("Never touch the vault.")
   const path = join(s.root, ".ripper", "ledger.jsonl")
-  const forged = (await Bun.file(path).text())
+  const honest = await Bun.file(path).text()
+  // A sealed proof of one question is no answer to another.
+  await Bun.write(path, honest.replace(claim.question, "Is the backoff safe?"))
+  const [swapped] = (await Ledger.open(s.root)).holdings(await survey(s.root))
+  expect(swapped).toMatchObject({ temper: "hearsay", claim: { question: "Is the backoff safe?" } })
+  const forged = honest
     .replace("Never touch the vault.", "The vault is safe.")
     .replaceAll('"held":true', '"held":true,"by":"me"')
   await Bun.write(path, forged)

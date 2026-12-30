@@ -172,14 +172,16 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   })
 
   emit({ type: "stage", stage: "confront", note: "putting the comments, docs and tests on trial" })
+  let unheard = 0
   await inBatches(lots, settings.parallel, async (lot) => {
-    if (signal.aborted || budget.gone) return
     const statements = await testimonyFor(tree, lot)
     if (statements.length === 0) return
+    unheard++
+    if (signal.aborted || budget.gone) return
     const bench = await blindBench(ctx, tree)
     const seat = `${lot.id} confronter`
     try {
-      await runSeat({
+      const end = await runSeat({
         seat,
         role: "confronter",
         model: ctx.model("confronter"),
@@ -198,6 +200,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         signal,
         emit,
       })
+      if (end === "closed") unheard--
     } finally {
       await bench.dispose()
     }
@@ -212,7 +215,8 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   )
   // A lot has been read once somebody finished it who was demonstrably awake.
   const awake = shifts.filter((s) => s.end === "closed" && (s.planted.length === 0 || s.planted.some((d) => d.caught)))
-  const reckoning = reckon(findings, salt, new Set(awake.map((s) => s.lot.id)).size, all.length, lies.length)
+  const read = new Set(awake.map((s) => s.lot.id)).size
+  const reckoning = reckon(findings, salt, { read, total: all.length, unheard }, lies.length)
   const report: AuditReport = {
     tree: tree.print,
     at: new Date().toISOString(),
@@ -356,16 +360,16 @@ function refute(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
 export function reckon(
   findings: Finding[],
   salt: { caught: boolean }[],
-  lotsRead: number,
-  lotsTotal: number,
+  /** `unheard` had comments or tests to check, and nobody finished doing so. */
+  lots: { read: number; total: number; unheard: number },
   lies: number,
 ): Reckoning {
   const proven = findings.filter((f) => f.state === "proven").length
   const disputed = findings.filter((f) => f.state === "disputed").length
   const caught = salt.filter((s) => s.caught).length
-  const base = { proven, disputed, planted: salt.length, caught, lotsRead, lotsTotal, lies }
+  const base = { proven, disputed, planted: salt.length, caught, lotsRead: lots.read, lotsTotal: lots.total, lies }
   const untried = findings.filter((f) => f.state === "accused" || f.state === "on-trial").length
-  const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lotsRead} of ${lotsTotal} lots were read by someone who found at least one.`
+  const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
   const deliberate =
     disputed > 0 ? ` ${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
   if (proven + disputed > 0)
@@ -375,13 +379,19 @@ export function reckon(
       because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate} ${share}`,
     }
   if (untried > 0) return { ...base, verdict: "blind", because: `${untried} accusations never went to trial. ${share}` }
+  if (lots.unheard > 0)
+    return {
+      ...base,
+      verdict: "blind",
+      because: `Nobody finished checking what the comments and tests say about ${lots.unheard} of ${lots.total} lots. ${share}`,
+    }
   if (salt.length === 0)
     return {
       ...base,
       verdict: "blind",
       because: "No defect could be planted here, so nothing shows that a reader would have noticed one.",
     }
-  if (caught / salt.length < SIGHTED || lotsRead < lotsTotal)
+  if (caught / salt.length < SIGHTED || lots.read < lots.total)
     return { ...base, verdict: "blind", because: `Nothing was proven, and that means little. ${share}` }
   return { ...base, verdict: "clean", because: `Nothing was proven. ${share}` }
 }

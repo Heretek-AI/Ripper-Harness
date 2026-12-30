@@ -72,7 +72,9 @@ export async function perform(lines: string[], start: number): Promise<{ beats: 
     )
     for (const event of events) {
       const pieces: Event[] =
-        event.type === "say" ? event.delta.split(/(?<= )/).map((delta) => ({ ...event, delta })) : [event]
+        event.type === "say"
+          ? event.delta.split(/(?<= )/).map((delta, i) => ({ ...event, delta, anew: event.anew && i === 0 }))
+          : [event]
       for (const piece of pieces) {
         beats.push({ at, do: (view, now) => absorb(view.state, piece, now) })
         at += LASTS[piece.type] ?? 40

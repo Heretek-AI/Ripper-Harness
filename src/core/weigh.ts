@@ -4,7 +4,7 @@
 // file is run against defects planted in the code it imports. One that notices
 // none is dead weight: green when the code is right and green when it is not.
 import { readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { Bench, inBatches, type Jail, type Receipt } from "./bench.ts"
 import { familyOf } from "./lex.ts"
 import { importsOf } from "./lots.ts"
@@ -71,9 +71,19 @@ export async function testCommand(tree: Tree, override?: string): Promise<Runner
 export function passCount({ stdout, stderr }: Receipt): number | undefined {
   const output = stdout + stderr
   const go = output.match(/^ *--- PASS: /gm)?.length
-  const counts = [...output.matchAll(/^. pass (\d+)$|\b(\d+) pass(?:ed|ing)?\b/gm)].map((m) => Number(m[1] ?? m[2]))
+  const counts = COUNTS.flatMap((count) => [...output.matchAll(count)]).map((m) => Number(m[1]))
   return go ?? (counts.length > 0 ? Math.max(...counts) : undefined)
 }
+
+const COUNTS = [
+  /^. pass (\d+)$/gm,
+  /\b(\d+) pass(?:ed|ing)?\b/g,
+  // unittest, JUnit, minitest, RSpec and PHPUnit say how many ran, once they are through.
+  /^Ran (\d+) tests? in /gm,
+  /^(?:\[INFO\] )?Tests run: (\d+)/gm,
+  /^(\d+) (?:runs|examples?), /gm,
+  /^OK \((\d+) tests?, /gm,
+]
 
 const RUNNER_CONFIG =
   /(^|\/)(bunfig\.toml|(vitest|jest|mocha|ava|babel)\.(config|workspace|setup)\.\w+|\.mocharc\.\w+|conftest\.py|pytest\.ini|tox\.ini|setup\.cfg)$/
@@ -90,7 +100,13 @@ export async function rigged(tree: Tree, changes: Map<string, Uint8Array | undef
         } catch {
           return ""
         }
-      if (/(^|\/)pyproject\.toml$/.test(path)) return (text.match(/^\[tool\.pytest[^[]*/gm) ?? []).join("")
+      if (/(^|\/)pyproject\.toml$/.test(path))
+        try {
+          return JSON.stringify((Bun.TOML.parse(text) as { tool?: { pytest?: unknown } }).tool?.pytest) ?? ""
+        } catch {
+          // It cannot be told which part changed, so any change counts.
+          return text
+        }
       return /(^|\/)vite\.config\.\w+$/.test(path) ? (/\btest\s*:[\s\S]*/.exec(text)?.[0] ?? "") : ""
     }
     const before = await readFile(join(tree.root, path), "utf8").catch(() => "")
@@ -237,17 +253,23 @@ export async function targetsOf(tree: Tree, test: string): Promise<string[]> {
 
 /** The tests that could notice a change to these files, however many imports away. In doubt, a test is one of them. */
 export async function witnesses(tree: Tree, tests: string[], changed: ReadonlySet<string>): Promise<string[]> {
-  // What reads a configuration, and what a Go package uses, cannot be told from imports.
-  if ([...changed].some((path) => !familyOf(path))) return tests
-  const known = new Set(pathsOf(tree, "source", "test"))
-  const importers = new Map<string, string[]>()
-  const imports = new Map<string, number>()
+  // Only these languages name the files they use. Nobody can tell who reads a configuration or runs a script.
+  if ([...changed].some((path) => !["js", "python"].includes(familyOf(path) ?? ""))) return tests
+  const sources = pathsOf(tree, "source")
+  const known = new Set([...sources, ...pathsOf(tree, "test")])
+  const users = new Map<string, string[]>()
   for (const path of known) {
-    const targets = importsOf(path, await readFile(join(tree.root, path), "utf8"), known)
-    imports.set(path, targets.length)
-    for (const target of targets) importers.set(target, [...(importers.get(target) ?? []), path])
+    const body = await readFile(join(tree.root, path), "utf8")
+    // A test may also start the file as a program, and then it says its name.
+    const named = [...changed].filter((other) => body.includes(basename(other)))
+    for (const used of new Set([...importsOf(path, body, known), ...named]))
+      users.set(used, [...(users.get(used) ?? []), path])
   }
-  const reached = new Set(changed)
-  for (const path of reached) for (const importer of importers.get(path) ?? []) reached.add(importer)
-  return tests.filter((test) => test.endsWith(".go") || imports.get(test) === 0 || reached.has(test))
+  const leadingTo = (paths: Iterable<string>) => {
+    const found = new Set(paths)
+    for (const path of found) for (const user of users.get(path) ?? []) found.add(user)
+    return found
+  }
+  const [traced, touched] = [leadingTo(sources), leadingTo(changed)]
+  return tests.filter((test) => test.endsWith(".go") || !traced.has(test) || touched.has(test))
 }

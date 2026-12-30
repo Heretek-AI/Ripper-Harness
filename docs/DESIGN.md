@@ -60,7 +60,7 @@ An accusation is thrown out unless all of this holds.
 | The cure does not contain the words of the good outcome | Cures that print the good news themselves |
 | Repro files live in `.repro/` | Repros that overwrite the code they test |
 
-Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. Outside JavaScript and TypeScript only the spacing changes, so a repro that searches the text and ignores spaces would still get through.
+Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew, and everywhere else only the spacing changes. A repro that searches the text and ignores spaces could still get through, in JavaScript and TypeScript too if the code it looks for comes out as it was.
 
 Two accusations are the same defect when curing one also satisfies the repro of the other.
 
@@ -81,7 +81,7 @@ Decrees are the one kind of prose that is believed. Only a person can write them
 
 ### Building
 
-`src/flow/forge.ts` turns the usual order round. An examiner writes checks from the task alone, and each must report "not done" on today's code. Then the smith works in a copy. It is told what the checks do and cannot see how. It cannot edit existing tests, and it may add one test file, which must fail on the old code and notice planted defects. It cannot change what decides how the tests run, such as `bunfig.toml` or `conftest.py`. The project's own tests that could notice the change are run before and after, and fewer passing tests count as a failure even when the exit code is good. If a test breaks under the auditor's cure as well as under the fix, Ripper says that the test was demanding the defect. The changed files are then audited blind, and you get a patch to accept or not.
+`src/flow/forge.ts` turns the usual order round. An examiner writes checks from the task alone, and each must report "not done" on today's code. Then the smith works in a copy. It is told what the checks do and cannot see how. It cannot edit existing tests, and it may add one test file, which must fail on the old code and notice planted defects. It cannot change what decides how the tests run, such as `bunfig.toml` or `conftest.py`. The project's own tests that could notice the change are run before and after, and fewer passing tests count as a failure even when the exit code is good. Tests that do not print how many passed are not accepted, because nobody could tell that they were cut short. If a test breaks under the auditor's cure as well as under the fix, Ripper says that the test was demanding the defect. The changed files are then audited blind, and you get a patch to accept or not.
 
 ### The sandbox
 

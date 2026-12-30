@@ -31,6 +31,8 @@ export interface Claim {
 export interface Strike {
   type: "strike"
   claim: string
+  /** Fingerprint of the whole claim, so that nobody can change the question under an answer. */
+  of: string
   held: boolean
   /** A planted defect the probe noticed, or undefined if it noticed none: then it cannot fail and proves nothing. */
   tripped?: string
@@ -116,15 +118,15 @@ export class Ledger {
   holdings(tree: Tree): Holding[] {
     const claims = new Map<string, Claim>()
     for (const entry of this.entries) if (entry.type === "claim") claims.set(entry.id, entry)
-    return [...claims.values()].map((claim) => temper(claim, this.lastStrike(claim.id), tree))
+    return [...claims.values()].map((claim) => temper(claim, this.lastStrike(claim), tree))
   }
 
   /** The latest run of a claim's probe. Asking the question anew forgets the runs before it. */
-  private lastStrike(id: string): Strike | undefined {
+  private lastStrike(claim: Claim): Strike | undefined {
     let last: Strike | undefined
     for (const entry of this.entries) {
-      if (entry.type === "claim" && entry.id === id) last = undefined
-      else if (entry.type === "strike" && entry.claim === id) last = entry
+      if (entry.type === "claim" && entry.id === claim.id) last = undefined
+      else if (entry.type === "strike" && entry.claim === claim.id && entry.of === print(claim)) last = entry
     }
     return last
   }
@@ -143,7 +145,7 @@ export class Ledger {
     const first = await run()
     const held = first.said(probe.expect) && (await steady(first, holds))
     // A probe that has once failed when it should have is known to be able to.
-    let tripped = this.lastStrike(claim.id)?.tripped
+    let tripped = this.lastStrike(claim)?.tripped
     if (held && !tripped) {
       const defects = []
       for (const dep of claim.deps.filter((path) => tree.files.some((f) => f.path === path)))
@@ -159,6 +161,7 @@ export class Ledger {
     const strike: Strike = {
       type: "strike",
       claim: claim.id,
+      of: print(claim),
       held,
       tripped,
       deps: depsPrint(claim.deps, tree),
@@ -174,6 +177,7 @@ export class Ledger {
     await this.append({
       type: "strike",
       claim: claim.id,
+      of: print(claim),
       held: true,
       tripped,
       deps: depsPrint(claim.deps, tree),
@@ -190,6 +194,12 @@ export class Ledger {
     await appendFile(this.path, `${open ? "\n" : ""}${JSON.stringify(seal(entry))}\n`)
   }
 }
+
+const print = ({ question, deps, probe }: Claim) =>
+  sha(JSON.stringify([question, deps, probe.command, probe.expect, probe.files.map((f) => [f.path, f.content])])).slice(
+    0,
+    16,
+  )
 
 function temper(claim: Claim, strike: Strike | undefined, tree: Tree): Holding {
   if (!strike) return { claim, temper: "hearsay", corrosion: 1 }

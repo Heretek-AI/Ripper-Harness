@@ -46,7 +46,7 @@ export function anthropicModel(
             },
             { signal },
           )
-          if (onText) stream.on("text", onText)
+          if (onText) stream.on("text", (delta, all) => onText(delta, delta === all))
           const message = await stream.finalMessage()
           messages.push({ role: "assistant", content: message.content as Block[] })
           return read(message, tools)

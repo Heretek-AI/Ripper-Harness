@@ -22,18 +22,26 @@ const PRAGMA =
   /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:!|@jsx|go:|\+build|type:|coding[:=]|[@#]__PURE__|@vite-ignore|webpack|<reference|syntax=)/
 /** A check somebody switched off. That it is off stays visible; why they thought it was fine is testimony. */
 const SUPPRESSION =
-  /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:@ts-|eslint|biome-|oxlint|prettier-|istanbul|c8 |v8 |nolint|noqa|pylint|pyright|mypy|ruff|fmt:|NOSONAR|nosec|shellcheck)[\w-]*/
+  /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:@ts-|eslint|biome-|oxlint|prettier-|istanbul|c8 |v8 |nolint|noqa|pylint|pyright|mypy|flake8|ruff|fmt:|NOSONAR|nosec|shellcheck)[\w-]*/
+
+/** Switches a whole file off. The colon belongs to the name. */
+const FILE_NOQA = /^#+\s*(?:ruff|flake8):\s*noqa/
+
+/** Rule codes, which need nothing but a space between them. */
+const CODES = /^[A-Z]+\d+(?:[\s,]+[A-Z]+\d+)*(?!\w)/
 
 /** These take a reason and nothing else. */
 const NAMELESS = /@ts-|NOSONAR/
 
 /** What switches a check off: the directive, and the checks it names. Words after them are not part of it. */
 function switchOf(comment: string): string {
-  const kept = SUPPRESSION.exec(comment)?.[0] ?? ""
+  const kept = (FILE_NOQA.exec(comment) ?? SUPPRESSION.exec(comment))?.[0] ?? ""
   if (kept === "" || NAMELESS.test(kept)) return kept
   const after = comment.slice(kept.length)
   const lead = /^[=:\s([]*/.exec(after)![0]
   const rest = after.slice(lead.length)
+  const codes = CODES.exec(rest)
+  if (codes) return kept + lead + codes[0]
   const named = rest.slice(0, rest.search(/--|\/\/|\*\/|#|:\s|$/)).trimEnd()
   const checks = named.split(",").map((check) => check.trim())
   return checks.every((check) => /^[^\s]+$/.test(check)) ? kept + lead + named : kept

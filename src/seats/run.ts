@@ -54,7 +54,7 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
     system: options.system,
     tools,
     signal,
-    onText: (delta) => emit({ type: "say", seat, delta }),
+    onText: (delta, anew) => emit({ type: "say", seat, delta, anew }),
   })
   const closer = tools.at(-1)!.name
   let nudges = 0

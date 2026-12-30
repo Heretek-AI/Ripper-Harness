@@ -104,7 +104,7 @@ export function absorb(state: State, event: Event, now: number): void {
     }
     case "say": {
       const row = run?.seats.get(event.seat)
-      if (row) row.saying = (row.saying + event.delta).slice(-240)
+      if (row) row.saying = `${event.anew ? "" : row.saying}${event.delta}`.slice(-240)
       return
     }
     case "tool": {

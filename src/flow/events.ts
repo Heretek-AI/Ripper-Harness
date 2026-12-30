@@ -78,7 +78,7 @@ export interface Statement {
 export type Event =
   | { type: "stage"; stage: Stage; note: string }
   | { type: "seat"; seat: string; role: SeatName; state: "open" | "closed" | "failed"; note: string }
-  | { type: "say"; seat: string; delta: string }
+  | { type: "say"; seat: string; delta: string; anew: boolean }
   | { type: "tool"; seat: string; name: string; brief: string; failed?: boolean }
   | { type: "finding"; finding: Finding }
   | { type: "lots"; lots: Lot[] }

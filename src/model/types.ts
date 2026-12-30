@@ -47,7 +47,8 @@ export interface OpenOptions {
   system: string
   tools: Tool[]
   signal: AbortSignal
-  onText?: (delta: string) => void
+  /** `anew` when what came before belongs to an earlier message, or to one that broke off. */
+  onText?: (delta: string, anew: boolean) => void
 }
 
 export interface Model {

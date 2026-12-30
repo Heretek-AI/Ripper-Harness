@@ -11,7 +11,7 @@
 // and a cure that merely breaks the file never prints FIXED. Step 4 catches a
 // repro that greps the source for a string instead of running it.
 import type { Bench, Receipt } from "./bench.ts"
-import { CODE, type Family, familyOf, lex, STRING } from "./lex.ts"
+import { CODE, type Family, familyOf, lex } from "./lex.ts"
 import { blurred, type Echo, fire, type Probe, steady, strayFile } from "./probe.ts"
 import { compile, sameProgram } from "./program.ts"
 import type { Sealed } from "./seal.ts"
@@ -136,31 +136,52 @@ export function applyCure(text: string, cure: Accusation["cure"]): string {
 
 /**
  * The same program written differently, or undefined when there is no other way to
- * write these lines. What Bun can print is printed anew; elsewhere the spacing changes,
- * and only on the lines given: that is where a repro would have to look.
+ * write these lines. What Bun can print is printed anew. Then the spacing changes, and
+ * where nothing was printed only on the lines given: that is where a repro would have to look.
  */
 export function twinOf(path: string, text: string, lines: [number, number] = [1, Infinity]): string | undefined {
   const family = familyOf(path)
   const printable = family === "js" && !path.endsWith("x") && !text.startsWith("#!")
-  const twin =
-    (printable && compile(path, text)) || (family ? spread(text, family, lines) : respaced(path, text, lines))
-  if (twin === undefined || twin === text) return undefined
-  if (family !== "js" || printable || sameProgram(path, text, twin)) return twin
-  // Text between JSX tags looks like code from here. Keep the lines that turned out to be code.
+  const printed = printable ? compile(path, text) : undefined
+  if (printed) {
+    const wide = spread(printed, "js", [1, Infinity])
+    const twin = sameProgram(path, text, wide) ? wide : printed
+    return twin === text ? undefined : twin
+  }
+  const rewritten = (from: string, range: [number, number]) =>
+    family ? spread(from, family, range) : respaced(path, from, range)
+  const same = (twin: string) => (family ? sameProgram(path, text, twin) : sameData(path, text, twin))
+  const twin = rewritten(text, lines)
+  if (twin === text || same(twin)) return twin === text ? undefined : twin
+  // Text between JSX tags looks like code from here, and a block of text in YAML like data. Keep the lines that are.
   let kept = text
   for (let line = lines[0]; line <= Math.min(lines[1], lines[0] + 120); line++) {
-    const next = spread(kept, family, [line, line])
-    if (sameProgram(path, text, next)) kept = next
+    const next = rewritten(kept, [line, line])
+    if (same(next)) kept = next
   }
   return kept === text ? undefined : kept
+}
+
+/** Whether two files say the same, as far as anything here can read them. */
+function sameData(path: string, a: string, b: string): boolean {
+  const read = path.endsWith(".toml") ? Bun.TOML.parse : /\.ya?ml$/.test(path) ? Bun.YAML.parse : undefined
+  if (!read) return true
+  let before: unknown
+  try {
+    before = read(a)
+  } catch {
+    return true
+  }
+  try {
+    return Bun.deepEquals(before, read(b), true)
+  } catch {
+    return false
+  }
 }
 
 /** Widens every gap between two pieces of code, and makes some where a language allows it. */
 function spread(text: string, family: Family, [from, to]: [number, number]): string {
   const { zones } = lex(text, family)
-  // What a shell puts in place of a missing variable is text, spaces and all.
-  if (family === "shell")
-    for (const m of text.matchAll(/\$\{[^}\n]*\}/g)) zones.fill(STRING, m.index, m.index + m[0].length)
   const loose = family === "js" || family === "c" || family === "nested" || family === "python"
   let start = 0
   return text
@@ -186,20 +207,26 @@ function widened(row: string, i: number, loose: boolean): string {
   if (ch === " " || ch === "\t") return /[\s\\]/.test(before) || /\s/.test(after) ? ch : ch + ch
   if (!loose) return ch
   const equals = ch === "=" && !/[=<>!+\-*/%&|^:.?~]/.test(before) && !/[=>~]/.test(after)
-  const left = (equals || ch === ")" || ch === "]") && !/\s/.test(before) ? " " : ""
-  const right = (equals || ch === "(" || ch === "[") && !/\s/.test(after) ? " " : ""
+  // Two, because one is what the original may have had there.
+  const left = (equals || ch === ")" || ch === "]") && !/\s/.test(before) ? "  " : ""
+  const right = (equals || ch === "(" || ch === "[") && !/\s/.test(after) ? "  " : ""
   return left + ch + right
 }
 
 /** Data has no code in it, but the formats that programs read allow other spacing too. */
-function respaced(path: string, text: string, [from, to]: [number, number]): string | undefined {
+function respaced(path: string, text: string, [from, to]: [number, number]): string {
   if (path.endsWith(".json"))
     try {
-      return JSON.stringify(JSON.parse(text), null, /^\s*[{[]\n\t/.test(text) ? 1 : "\t")
+      JSON.parse(text)
+      // A long number would not survive being read and written, so only what is between the values changes.
+      return text.replace(
+        /("(?:\\.|[^"\\])*")|\s+|([,:{[])/g,
+        (_, string, mark) => string ?? (mark ? `${mark}\t ` : ""),
+      )
     } catch {
-      return undefined
+      return text
     }
-  if (!/\.(ya?ml|toml|ini|cfg|conf|properties)$/.test(path)) return undefined
+  if (!/\.(ya?ml|toml|ini|cfg|conf|properties)$/.test(path)) return text
   return text
     .split("\n")
     .map((line, i) => (i + 1 < from || i + 1 > to ? line : line.replace(/^(\s*(?:- )?[\w."'-]+ ?[:=]) (?=\S)/, "$1  ")))

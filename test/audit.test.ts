@@ -75,6 +75,9 @@ test("silence from readers who found what was planted is a clean verdict", async
   const { reckoning } = await audit(s)
   expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 2 })
   expect(reckoning.caught).toBe(reckoning.planted)
+  // Unless what the comments and tests say was never looked into.
+  await using t = await stand({ hunter: keen, confronter: function* () {} })
+  expect((await audit(t)).reckoning.verdict).toBe("blind")
 })
 
 test("one defect charged twice is proven once", async () => {
