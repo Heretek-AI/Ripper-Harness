@@ -6,7 +6,7 @@ set -u
 RIPPER=$(realpath "$1") REPO=$2 OUT=$(realpath -m "$3") MODEL=$4 EFFORT=$5 CAP=$6 PORT=$7 MORE=${8:-}
 shift $(($# < 8 ? $# : 8))
 HERE=$(dirname "$(realpath "$0")")
-if [ -e "$OUT/start" ]; then echo "already there: $OUT"; exit 1; fi
+if [[ -e "$OUT/start" ]]; then echo "already there: $OUT"; exit 1; fi
 mkdir -p "$OUT"/{tap,config/ripper,state}
 cp -a "$REPO" "$OUT/repo"
 git -C "$RIPPER" rev-parse HEAD > "$OUT/ripper-commit"

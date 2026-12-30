@@ -6,7 +6,7 @@ set -u
 REPO=$1 PROMPT=$2 OUT=$(realpath -m "$3") MODEL=$4 EFFORT=$5 CAP=$6 MINUTES=$7
 HERE=$(dirname "$(realpath "$0")") BUN=$(dirname "$(realpath "$(command -v bun)")") NAME=${MODEL##*/}
 NODE=$(dirname "$(dirname "$(realpath "$(command -v node)")")")
-if [ -e "$OUT/start" ]; then echo "already there: $OUT"; exit 1; fi
+if [[ -e "$OUT/start" ]]; then echo "already there: $OUT"; exit 1; fi
 mkdir -p "$OUT"/{tap,in,home/.config/opencode,tmp}
 cp "$PROMPT" "$OUT/in/prompt.md"
 cp -a "$REPO" "$OUT/repo"
