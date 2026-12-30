@@ -89,12 +89,13 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
   if (sentences.length === 0) return { errands: [], left: 0 }
   const batches = chunks(sentences, SENTENCES_EACH)
   const quota = Math.ceil((most / batches.length) * (batches.length > 1 ? 1.3 : 1))
-  const sheaves: Sheaf[] = []
+  const byBatch: Sheaf[][] = batches.map(() => [])
   await inBatches(batches, ctx.settings.parallel, async (batch) => {
     if (ctx.signal.aborted || ctx.budget.gone) return
-    const seat = batches.length > 1 ? `clerk ${batches.indexOf(batch) + 1}` : "clerk"
+    const index = batches.indexOf(batch)
+    const seat = batches.length > 1 ? `clerk ${index + 1}` : "clerk"
     const picked = await pick(ctx, seat, batch, scope, quota)
-    if (picked) sheaves.push(...picked)
+    if (picked) byBatch[index] = capSheaves(picked, quota)
     else {
       ctx.emit({
         type: "note",
@@ -102,10 +103,17 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
         text: `The ${seat} picked nothing, so the strictest sentences are tried.`,
       })
       const strictest = batch.toSorted((a, b) => weightOf(b.text) - weightOf(a.text)).slice(0, quota)
-      sheaves.push({ gravity: 1, promises: strictest })
+      byBatch[index] = [{ gravity: 1, promises: strictest }]
     }
   })
-  const chosen = sheaves.toSorted((a, b) => a.gravity - b.gravity).flatMap((sheaf) => sheaf.promises)
+  // Interleave batches by gravity so a fast or verbose clerk cannot crowd out another's promises.
+  const chosen = GRAVITIES.flatMap((_, gravity) => {
+    const lists = byBatch.map((own) => own.filter((s) => s.gravity === gravity).flatMap((s) => s.promises))
+    const longest = Math.max(0, ...lists.map((l) => l.length))
+    const out: Promised[] = []
+    for (let i = 0; i < longest; i++) for (const list of lists) if (list[i]) out.push(list[i]!)
+    return out
+  })
   const errands = chunks(chosen.slice(0, most), PROMISES_EACH).map(
     (own, i): Errand => ({
       seat: `P${String(i + 1).padStart(2, "0")} oathbreaker`,
@@ -117,6 +125,18 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
     }),
   )
   return { errands, left: Math.max(0, chosen.length - most) }
+}
+
+function capSheaves(picked: Sheaf[], quota: number): Sheaf[] {
+  let left = quota
+  const out: Sheaf[] = []
+  for (const sheaf of picked.toSorted((a, b) => a.gravity - b.gravity)) {
+    if (left <= 0) break
+    const promises = sheaf.promises.slice(0, left)
+    left -= promises.length
+    if (promises.length > 0) out.push({ gravity: sheaf.gravity, promises })
+  }
+  return out
 }
 
 const chunks = <T>(items: T[], size: number): T[][] =>
