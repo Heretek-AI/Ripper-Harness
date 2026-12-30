@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { veil } from "../src/core/veil.ts"
 import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
-import { charge, planted } from "../src/demo/script.ts"
+import { charge, planted, showing } from "../src/demo/script.ts"
 import { audit } from "../src/flow/audit.ts"
 import type { Script } from "../src/model/scripted.ts"
 import { stand } from "./reliquary.ts"
@@ -123,9 +123,15 @@ test("one defect charged twice is proven once", async () => {
   const twice: Script = function* () {
     yield { calls: [charge(KNOWN[1]!), charge(KNOWN[1]!), charge(again)] }
   }
-  await using s = await stand({ hunter: twice })
+  const prosecutor: Script = function* (brief) {
+    yield { calls: [showing(brief.includes(again.title) ? again : KNOWN[1]!)] }
+  }
+  await using s = await stand({ hunter: twice, prosecutor })
   const { findings } = await audit(s, { scope: ["src/vault.ts"] })
   expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
   expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
   expect(new Set(findings.map((f) => f.id)).size).toBe(findings.length)
+  // A charge that nobody tried to show is not an acquittal.
+  await using t = await stand({ hunter: twice, prosecutor: function* () {} })
+  expect((await audit(t, { scope: ["src/vault.ts"] })).reckoning.verdict).toBe("blind")
 })

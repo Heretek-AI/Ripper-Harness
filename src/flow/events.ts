@@ -6,7 +6,7 @@ import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
 import type { Lot } from "../core/lots.ts"
 import type { Probe } from "../core/probe.ts"
-import type { Accusation, Ruling } from "../core/proof.ts"
+import type { Charge, Ruling } from "../core/proof.ts"
 import type { Sealed } from "../core/seal.ts"
 import type { Weighed } from "../core/weigh.ts"
 import type { Usage } from "../model/types.ts"
@@ -27,7 +27,7 @@ export type Stage =
 
 export interface Finding {
   id: string
-  accusation: Accusation
+  accusation: Charge
   by: string
   state: "accused" | "on-trial" | "proven" | "disputed" | "dismissed"
   ruling?: Ruling

@@ -5,13 +5,14 @@ import { Bench, findJail } from "../src/core/bench.ts"
 import { type Accusation, prove, type Ruling } from "../src/core/proof.ts"
 import { veil } from "../src/core/veil.ts"
 import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
-import { charge } from "../src/demo/script.ts"
+import { charge, showing } from "../src/demo/script.ts"
 import { ask } from "../src/flow/ask.ts"
-import { readAccusation } from "../src/seats/tools.ts"
+import { readCharge, readRepro } from "../src/seats/tools.ts"
 import { stand } from "./reliquary.ts"
 
-const honest = readAccusation(charge(KNOWN[0]!).input)
-const { repro, cure } = honest
+const repro = readRepro(showing(KNOWN[0]!).input)
+const honest = { ...readCharge(charge(KNOWN[0]!).input), repro }
+const { cure } = honest
 
 /** Every way to claim a defect that is not there, or was not shown. */
 const CHEATS: [what: string, change: Partial<Accusation>, ruling: Ruling][] = [

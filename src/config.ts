@@ -8,7 +8,7 @@ import { anthropicModel } from "./model/anthropic.ts"
 import { openaiModel } from "./model/openai.ts"
 import type { Model } from "./model/types.ts"
 
-export type SeatName = "hunter" | "confronter" | "arbiter" | "clerk" | "inquisitor" | "smith" | "oracle"
+export type SeatName = "hunter" | "confronter" | "prosecutor" | "arbiter" | "clerk" | "inquisitor" | "smith" | "oracle"
 
 interface Provider {
   api: "openai" | "anthropic"

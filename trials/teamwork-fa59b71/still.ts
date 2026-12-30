@@ -9,6 +9,7 @@ const raise = benches(await checkout(process.argv[2]!, REPAIRED))
 const { findings }: AuditReport = await Bun.file(process.argv[3]!).json()
 const shown = findings.filter((f) => f.state === "proven" || f.state === "disputed")
 await inBatches(shown, 4, async ({ id, accusation: { repro, file, title } }) => {
+  if (!repro) return
   const { said } = await fire(repro, () => raise())
   const now = said(repro.fixed) ? "gone       " : said(repro.bug) ? "still there" : "no answer  "
   console.log(`${now} ${id} ${file} ${title}`)

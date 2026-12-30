@@ -23,7 +23,7 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   )
   add("git", Bun.which("git") !== null, Bun.which("git") ? "found" : "missing. Patches and claims need it")
   add("gh", true, Bun.which("gh") ? "found; claims --pr works" : "not found. Only claims --pr needs it")
-  const seats: SeatName[] = ["hunter", "confronter", "arbiter", "clerk", "inquisitor", "smith", "oracle"]
+  const seats: SeatName[] = ["hunter", "confronter", "prosecutor", "arbiter", "clerk", "inquisitor", "smith", "oracle"]
   const ids = new Map<string, SeatName[]>()
   try {
     for (const seat of seats) {

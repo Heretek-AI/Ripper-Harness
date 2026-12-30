@@ -18,7 +18,7 @@ const source = new Map(
 type Cure = { start: number; end: number; text: string }
 const curing = (file: string, cure: Cure) => raise((path, body) => (path === file ? applyCure(body, cure) : body))
 
-const shown = findings.filter((f) => f.state === "proven" || f.state === "disputed")
+const shown = findings.filter((f) => f.accusation.repro && (f.state === "proven" || f.state === "disputed"))
 const matches = new Map<string, Known[]>(shown.map((f) => [f.id, []]))
 await inBatches(
   shown.flatMap((finding) => KEY.map((known) => ({ finding, known }))),
@@ -29,7 +29,7 @@ await inBatches(
     const answered = async () => {
       if (known.cure === undefined) return false
       const theirs = { ...placeIn(source.get(known.file)!, known), text: known.cure }
-      return (await fire(repro, () => curing(known.file, theirs))).said(repro.fixed)
+      return (await fire(repro!, () => curing(known.file, theirs))).said(repro!.fixed)
     }
     if ((await answers()) || (await answered())) matches.get(finding.id)!.push(known)
   },

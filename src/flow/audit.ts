@@ -10,8 +10,7 @@ import { crossExamine, type Lie } from "../core/docs.ts"
 import { type Holding, Ledger } from "../core/ledger.ts"
 import { cutLots, importsOf, type Lot, type Part, stretch } from "../core/lots.ts"
 import { type Defect, defectsIn, shuffled } from "../core/mutate.ts"
-import { fire } from "../core/probe.ts"
-import { type Accusation, applyCure, objection, prove, type Raise } from "../core/proof.ts"
+import { type Charge, objection } from "../core/proof.ts"
 import { intact, seal } from "../core/seal.ts"
 import { pathsOf, sha, survey, type Tree } from "../core/tree.ts"
 import { type Testimony, veil } from "../core/veil.ts"
@@ -20,6 +19,7 @@ import { runSeat, type SeatEnd, type SeatTool, text } from "../seats/run.ts"
 import { accuse, Eyes, list, look, rest, run, search } from "../seats/tools.ts"
 import { blindBench, decrees, ground, type RunContext } from "./context.ts"
 import type { Emit, Finding, Reckoning } from "./events.ts"
+import { prosecute } from "./prosecute.ts"
 
 export interface AuditOptions {
   scope?: string[]
@@ -74,7 +74,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   }
 
   /** Takes an accusation from a seat. Ones about planted defects are ticked off and never reach the docket. */
-  const hear = (by: string, planted: Planted[]) => async (accusation: Accusation) => {
+  const hear = (by: string, planted: Planted[]) => async (accusation: Charge) => {
     const { file, lines } = accusation
     // A path from a model is only read here when it is one of the project's own.
     const original = tree.files.some((f) => f.path === file) ? await Bun.file(join(ctx.root, file)).text() : undefined
@@ -207,7 +207,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     }
   })
 
-  await tryAll(ctx, tree, findings)
+  await prosecute(ctx, tree, findings)
   await arbitrate(ctx, tree, findings)
 
   emit({ type: "stage", stage: "reckon", note: "grading the auditors" })
@@ -221,7 +221,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   const report: AuditReport = {
     tree: tree.print,
     at: new Date().toISOString(),
-    models: [...new Set((["hunter", "confronter", "arbiter"] as const).map((s) => ctx.model(s).id))],
+    models: [...new Set((["hunter", "confronter", "prosecutor", "arbiter"] as const).map((s) => ctx.model(s).id))],
     reckoning,
     findings,
     lies,
@@ -232,46 +232,6 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   return report
 }
 
-/** Runs the proof protocol on every accusation, then folds together the ones that share a cause. */
-async function tryAll(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
-  const { emit } = ctx
-  emit({ type: "stage", stage: "prove", note: `${findings.length} accusations go to proof` })
-  const paths = tree.files.map((f) => f.path)
-  const raise: Raise = (rewrite) => Bench.raise({ ...ground(ctx), paths, ...(rewrite && { rewrite }) })
-  let done = 0
-  await inBatches(findings, ctx.settings.parallel, async (finding) => {
-    if (ctx.signal.aborted) return
-    finding.state = "on-trial"
-    emit({ type: "finding", finding })
-    const original = await Bun.file(join(ctx.root, finding.accusation.file))
-      .text()
-      .catch(() => undefined)
-    const verdict = await prove(finding.accusation, original, raise)
-    finding.ruling = verdict.ruling
-    finding.reason = verdict.reason
-    if (verdict.receipts[0]) finding.receipt = verdict.receipts[0]
-    finding.state = verdict.ruling === "proven" ? "proven" : "dismissed"
-    emit({ type: "finding", finding })
-    emit({ type: "progress", done: ++done, total: findings.length, what: "proofs" })
-  })
-  // If curing one defect also satisfies the other's repro, they are one defect reported twice.
-  const proven = findings.filter((f) => f.state === "proven")
-  for (const [i, later] of proven.entries()) {
-    for (const earlier of proven.slice(0, i)) {
-      if (earlier.state !== "proven" || earlier.accusation.file !== later.accusation.file) continue
-      const { cure, file } = earlier.accusation
-      const { said } = await fire(later.accusation.repro, () =>
-        raise((path, body) => (path === file ? applyCure(body, cure) : body)),
-      )
-      if (!said(later.accusation.repro.fixed)) continue
-      later.state = "dismissed"
-      later.reason = `Same defect as ${earlier.id}: curing that one cures this one.`
-      emit({ type: "finding", finding: later })
-      break
-    }
-  }
-}
-
 /** A fresh seat reads each proven defect without the accuser's story and says what it means. */
 async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
   const proven = findings.filter((f) => f.state === "proven")
@@ -279,8 +239,8 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
   ctx.emit({ type: "stage", stage: "arbitrate", note: `${proven.length} proven defects need a second opinion` })
   const code = pathsOf(tree, "source", "config")
   await inBatches(proven, ctx.settings.parallel, async (finding) => {
-    if (ctx.signal.aborted || ctx.budget.gone) return
     const { accusation: a } = finding
+    if (ctx.signal.aborted || ctx.budget.gone || !a.repro) return
     const bench = await blindBench(ctx, tree)
     const rule: SeatTool = {
       name: "rule",
@@ -416,7 +376,7 @@ const withDefects = (path: string, original: string, planted: Defect[]): string 
   planted.filter((d) => d.file === path).reduce((body, d) => transplant(original, body, d), original)
 
 /** True when the cure changes the planted line. Pointing at the neighbourhood earns nothing. */
-function rewrites({ cure }: Accusation, planted: Defect): boolean {
+function rewrites({ cure }: Charge, planted: Defect): boolean {
   if (planted.line < cure.start || planted.line > cure.end || cure.end - cure.start > 20) return false
   const line = planted.text.split("\n")[planted.line - 1]!.trim()
   return line === "" || !cure.text.split("\n").some((l) => l.trim() === line)
@@ -492,7 +452,7 @@ async function save(tree: Tree, report: AuditReport): Promise<Holding[]> {
   )
   const ledger = await Ledger.open(tree.root)
   for (const { state, accusation: a, receipt } of report.findings) {
-    if ((state !== "proven" && state !== "disputed") || !receipt) continue
+    if ((state !== "proven" && state !== "disputed") || !receipt || !a.repro) continue
     const claim = await ledger.record({
       question: `Is this still wrong in ${a.file}: ${a.title}?`,
       deps: [a.file],

@@ -5,17 +5,13 @@
 
 const BLIND = `You are reading a copy of a code repository. Comments, documentation, tests and version history have been removed from it, and line numbers have not moved. Nobody can tell you what this code is meant to do, so work it out from what it does and from how its callers use it.`
 
-const HARNESS = `The harness runs your repro itself, on code you cannot change. Only that result is recorded. A repro that prints a verdict without exercising the code will be caught by the cured run.`
-
 const HUNTER = `${BLIND}
 
 An unknown number of defects were planted in this copy before you received it. The harness knows where they are. If you miss them, a report of "nothing found" from you is discarded as blindness.
 
-Read every file in your lot with \`look\`. You cannot rest until you have. Then find what is wrong and charge it with \`accuse\`. Report defects that change behaviour: wrong results, lost data, broken limits, skipped checks, leaks, races, unsafe input. Leave out style, naming and missing features.
+Read every file in your lot with \`look\`. You cannot rest until you have. Find what is wrong and charge it with \`accuse\`. Report defects that change behaviour: wrong results, lost data, broken limits, skipped checks, leaks, races, unsafe input. Leave out style, naming and missing features.
 
-Write a repro first and run it with \`run\` before you accuse. Import the real module; do not copy the code into the repro.
-
-${HARNESS}`
+Accuse as soon as you can say which input or state goes wrong and what the correct lines are. You do not have to prove it. Somebody who has not read your lot will be given your charge and asked to show it by running the code, and a charge that cannot be shown is thrown out. Use \`run\` when trying something is quicker than reasoning about it.`
 
 /** Two hunters read each lot, looking for different things, and never learn what the other found. */
 export const LENSES = {
@@ -31,7 +27,13 @@ export const CONFRONTER = `You are reading a code repository with its comments, 
 
 Take the statements one at a time and check each against the code. When the code does something else, decide which of the two is wrong. If the code is wrong, charge it with \`accuse\`. If the statement is wrong, record it with \`refute\`. Say nothing about statements that hold.
 
-${HARNESS}`
+You do not have to prove a charge. Somebody else will be asked to show it by running the code.`
+
+export const PROSECUTOR = `You are given a charge against one place in a code repository: what is said to be wrong, and lines that are said to cure it. Whoever brought it may be mistaken. Comments, documentation and tests have been removed from the tree.
+
+Show it, or drop it. Write a repro that runs the real code, as somebody using this software would reach it, and prints one thing when the defect is there and another when it is not. Import the real module; do not copy the code into the repro. Then call \`prove\`. The harness runs your repro itself, on code you cannot change, with the cure and without. Only that result is recorded.
+
+If the code turns out to be right, or nobody could ever get it into the state the charge needs, call \`drop\` and say what you saw.`
 
 export const ARBITER = `You are given a location in a code repository, a command, and what that command printed when the harness ran it: once on the code as it is, once with a small change applied. Comments, documentation and tests have been removed from the tree.
 

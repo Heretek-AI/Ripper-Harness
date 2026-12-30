@@ -66,7 +66,7 @@ export const COMMANDS: Command[] = [
     name: "audit",
     usage: "audit [paths] [--lots N]",
     help: "Hunt for defects blind, prove them by running them, and grade the readers",
-    seats: ["hunter", "confronter", "arbiter"],
+    seats: ["hunter", "confronter", "prosecutor", "arbiter"],
     async run(ctx, { words, flags }) {
       const lots = flags.lots === undefined ? undefined : Number(flags.lots)
       if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
@@ -201,7 +201,7 @@ export const COMMANDS: Command[] = [
     name: "build",
     usage: 'build "task"',
     help: "Write the checks first, then the code, then audit the result",
-    seats: ["inquisitor", "smith", "hunter", "confronter", "arbiter"],
+    seats: ["inquisitor", "smith", "hunter", "confronter", "prosecutor", "arbiter"],
     async run(ctx, { words }) {
       if (words.length === 0) throw new Misuse("Say what to build.")
       return handOver(await build(ctx, words.join(" ")))

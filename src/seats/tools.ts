@@ -3,7 +3,7 @@
 import type { Bench } from "../core/bench.ts"
 import type { Part } from "../core/lots.ts"
 import type { Probe } from "../core/probe.ts"
-import type { Accusation } from "../core/proof.ts"
+import type { Charge, Repro } from "../core/proof.ts"
 import { grep } from "./grep.ts"
 import { integer, type SeatTool, text } from "./run.ts"
 
@@ -151,15 +151,22 @@ export function readProbe(input: Record<string, unknown>): Probe {
 
 const range = { type: "array", items: { type: "integer" }, minItems: 2, maxItems: 2 }
 
-export function accuse(onAccuse: (accusation: Accusation) => Promise<{ content: string; failed?: boolean }>): SeatTool {
+const CURE_SCHEMA = {
+  type: "object",
+  properties: { start: { type: "integer" }, end: { type: "integer" }, text: { type: "string" } },
+  required: ["start", "end", "text"],
+}
+
+const readCure = (value: unknown): Charge["cure"] => {
+  const cure = object(value, "cure")
+  return { start: integer(cure, "start"), end: integer(cure, "end"), text: text(cure, "text") }
+}
+
+export function accuse(onAccuse: (charge: Charge) => Promise<{ content: string; failed?: boolean }>): SeatTool {
   return {
     name: "accuse",
-    description: [
-      "Charge the code with one defect. The harness will try to prove it; your word is not counted.",
-      "`repro.command` runs from the repository root. On the code as it is, it must print `repro.bug`.",
-      "With `cure` applied to the accused file, the same command must print `repro.fixed` instead.",
-      "The repro has to import or execute the code. One that searches the source text is thrown out.",
-    ].join(" "),
+    description:
+      "Charge the code with one defect. You do not have to prove it: somebody else will be asked to show it by running the code, with your cure and without.",
     schema: {
       type: "object",
       properties: {
@@ -168,44 +175,63 @@ export function accuse(onAccuse: (accusation: Accusation) => Promise<{ content: 
         lines: { ...range, description: "[first, last] of the faulty lines." },
         excerpt: { type: "string", description: "Those lines, copied exactly." },
         why: { type: "string", description: "What input or state triggers it, what happens, what should happen." },
-        repro: {
-          type: "object",
-          properties: {
-            ...PROBE_SCHEMA,
-            bug: { type: "string", description: "Printed when the defect is present, such as RESULT=wrong." },
-            fixed: { type: "string", description: "Printed when it is not, such as RESULT=right." },
-          },
-          required: ["files", "command", "bug", "fixed"],
-        },
         cure: {
-          type: "object",
-          properties: { start: { type: "integer" }, end: { type: "integer" }, text: { type: "string" } },
-          required: ["start", "end", "text"],
+          ...CURE_SCHEMA,
           description: "The smallest correct replacement for lines start..end of the accused file.",
         },
       },
-      required: ["title", "file", "lines", "excerpt", "why", "repro", "cure"],
+      required: ["title", "file", "lines", "excerpt", "why", "cure"],
     },
     brief: (i) => `${i.file} ${i.title}`,
-    run: async (input) => onAccuse(readAccusation(input)),
+    run: async (input) => onAccuse(readCharge(input)),
   }
 }
 
-export function readAccusation(input: Record<string, unknown>): Accusation {
+export function readCharge(input: Record<string, unknown>): Charge {
   const lines = input.lines
   if (!Array.isArray(lines) || lines.length !== 2) throw new Error("`lines` must be [first, last].")
-  const repro = object(input.repro, "repro")
-  const cure = object(input.cure, "cure")
   return {
     title: text(input, "title"),
     file: text(input, "file").replace(/^\.\//, ""),
     lines: [Number(lines[0]), Number(lines[1])],
     excerpt: text(input, "excerpt"),
     why: text(input, "why"),
-    repro: { ...readProbe(repro), bug: text(repro, "bug"), fixed: text(repro, "fixed") },
-    cure: { start: integer(cure, "start"), end: integer(cure, "end"), text: text(cure, "text") },
+    cure: readCure(input.cure),
   }
 }
+
+export function prove(
+  onProve: (repro: Repro, cure?: Charge["cure"]) => Promise<{ content: string; ends?: boolean; failed?: boolean }>,
+): SeatTool {
+  return {
+    name: "prove",
+    description: [
+      "Have the harness try the charge. `command` runs from the repository root.",
+      "On the code as it is, it must print `bug`. With the cure applied, the same command must print `fixed` instead.",
+      "It has to import or execute the code. One that searches the source text is thrown out.",
+      "You are told what it printed, and may try again.",
+    ].join(" "),
+    schema: {
+      type: "object",
+      properties: {
+        ...PROBE_SCHEMA,
+        bug: { type: "string", description: "Printed when the defect is present, such as RESULT=wrong." },
+        fixed: { type: "string", description: "Printed when it is not, such as RESULT=right." },
+        cure: { ...CURE_SCHEMA, description: "Only if the cure in your brief is itself wrong: a better one." },
+      },
+      required: ["files", "command", "bug", "fixed"],
+    },
+    brief: (i) => String(i.command).split("\n")[0]!.slice(0, 120),
+    run: async (input) =>
+      onProve(readRepro(input), input.cure === undefined || input.cure === null ? undefined : readCure(input.cure)),
+  }
+}
+
+export const readRepro = (input: Record<string, unknown>): Repro => ({
+  ...readProbe(input),
+  bug: text(input, "bug"),
+  fixed: text(input, "fixed"),
+})
 
 export function rest(description: string, onRest: (summary: string) => string | undefined): SeatTool {
   return {
