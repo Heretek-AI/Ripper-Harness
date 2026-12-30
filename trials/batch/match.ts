@@ -3,7 +3,8 @@
 //   match.ts <out.json> <name>=<FINDINGS.md or report.json>...
 //
 // Two models of different vendors read each finding on its own, in random order, next to the key. Where they differ, both
-// answers are kept for a person, still without the name of the run. Environment: LLM_URL and LLM_KEY.
+// answers are kept for a person, still without the name of the run. Environment: LLM_URL and LLM_KEY. CHARGES=1 takes every
+// charge in a report by Ripper, proven or not, to see what its readers noticed.
 import { BROKEN, KEY } from "../teamwork-fa59b71/key.ts"
 
 interface Judge {
@@ -31,7 +32,6 @@ interface Entry {
 
 /** Sections on what was clean, on method and on cleaning up report nothing. */
 const NO_FINDING = [
-  "verified clean",
   "clean",
   "summary",
   "method",
@@ -40,6 +40,7 @@ const NO_FINDING = [
   "scope",
   "baseline",
   "note",
+  "severity counts",
 ]
 
 function sectionsOf(markdown: string): string[] {
@@ -48,11 +49,14 @@ function sectionsOf(markdown: string): string[] {
   for (const line of markdown.split("\n")) {
     if (line.trimStart().startsWith("```")) fenced = !fenced
     if (!fenced && line.startsWith("## ")) sections.push([line.slice(3)])
-    else if (!fenced && (line.startsWith("# ") || line.startsWith("### Wave"))) sections.push([])
+    else if (!fenced && (line.startsWith("# ") || line.startsWith("### Wave"))) sections.push([""])
     else sections.at(-1)?.push(line)
   }
   const reports = ([title]: string[]) =>
-    title !== undefined && title !== "" && !NO_FINDING.some((words) => title.toLowerCase().startsWith(words))
+    title !== undefined &&
+    title !== "" &&
+    !NO_FINDING.some((words) => title.toLowerCase().startsWith(words)) &&
+    !/clean areas|audit summary/i.test(title)
   return sections.filter(reports).map((lines) => lines.join("\n").trim())
 }
 
@@ -68,7 +72,7 @@ async function findingsIn(path: string): Promise<string[]> {
   if (issues)
     return issues.map((i: Record<string, string>) => [i.title, i.location, i.violates, i.impact, i.repro].join("\n"))
   return (findings as Reported[])
-    .filter(({ state }) => state === "proven" || state === "disputed")
+    .filter(({ state }) => process.env.CHARGES || state === "proven" || state === "disputed")
     .map(({ accusation: a, summary }) =>
       [a.title, `${a.file}:${a.lines.join("-")}`, a.excerpt, a.why, summary ?? ""].join("\n"),
     )
@@ -121,7 +125,7 @@ async function rule({ model, price }: Judge, text: string, tries = 4): Promise<R
       console.log(`${model} gave no answer that could be read: ${(error as Error).message}`)
       return null
     }
-    await Bun.sleep(3000)
+    await Bun.sleep(5000 * 2 ** (4 - tries))
     return rule({ model, price }, text, tries - 1)
   }
 }

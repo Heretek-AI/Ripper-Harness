@@ -12,6 +12,7 @@ cp "$PROMPT" "$OUT/in/prompt.md"
 cp -a "$REPO" "$OUT/repo"
 cat > "$OUT/home/.config/opencode/opencode.json" <<J
 {"model":"router/$NAME","autoupdate":false,"share":"disabled","experimental":{"todo":true,"subagent_depth":2},
+"permissions":[{"action":"websearch","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"}],
 "providers":{"router":{"package":"@opencode/ai/providers/openai-compatible",
 "settings":{"baseURL":"http://127.0.0.1:4010/v1","apiKey":"none"},
 "models":{"$NAME":{"name":"$NAME","limit":{"context":1000000,"output":64000}}}}}}
