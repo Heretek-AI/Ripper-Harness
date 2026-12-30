@@ -70,7 +70,7 @@ Then run `ripper doctor --call`. It says what is missing.
 |---|---|
 | `ripper` | Open the terminal UI. Type a question, or `/` for a command |
 | `ripper audit [paths] [--lots N]` | Hunt blind, prove by running, and grade the readers. `--lots` reads only the riskiest parts |
-| `ripper claims --pr N` | Test what a pull request says about itself, before and after its change. Also takes `--range a..b`, and `--file note.md` for a handoff |
+| `ripper claims --pr N` | Test what a pull request says about itself, before and after its change. Also takes `--range a..b`, and `--file note.md` together with either one for a handoff |
 | `ripper tests [paths]` | Find out which tests can fail at all |
 | `ripper docs` | Check documents against the repository. Uses no model |
 | `ripper ask "question"` | Ask about the code. Every statement in the answer shows what backs it |
