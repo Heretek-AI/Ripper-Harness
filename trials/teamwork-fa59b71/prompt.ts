@@ -1,11 +1,14 @@
 // The other arm: the same model with the prompt of issue 1280 and the whole repository in front of it.
-//   bun trials/teamwork-fa59b71/prompt.ts <clone> <issue-1280.md> <out.json>
+//   bun trials/teamwork-fa59b71/prompt.ts <clone> <issue-1280.md> <out.json> [how many findings to verify]
+//
+// With an <out.json> that already holds findings, it goes straight to verifying them, in random order.
 //
 // The issue asks for 15 teams, GitHub issues and an Antigravity binary. Here a team is its two finders, an
 // issue is a line in a file, and the three teams that take the binary apart are left out.
 
 import { loadSettings, modelFor } from "../../src/config.ts"
 import { Bench, findJail, inBatches } from "../../src/core/bench.ts"
+import { shuffled } from "../../src/core/mutate.ts"
 import { survey } from "../../src/core/tree.ts"
 import { plainLog } from "../../src/plain.ts"
 import { Budget, runSeat, type SeatTool, text } from "../../src/seats/run.ts"
@@ -27,7 +30,7 @@ interface Issue {
   proof?: string
 }
 
-const [clone, promptFile, out] = process.argv.slice(2) as [string, string, string]
+const [clone, promptFile, out, sample] = process.argv.slice(2) as [string, string, string, string?]
 const TURNS = 60
 const TEAMS = ["01", "02", "03", "04", "05", "06", "07", "11", "12", "13", "14", "15"]
 const ROLES = ["Agent 2 (Static / Source Analyst)", "Agent 4 (Dynamic / Runtime Attacker)"]
@@ -39,8 +42,11 @@ const model = modelFor(settings, "hunter")
 const budget = new Budget(settings.tokens)
 const emit = plainLog((line) => process.stderr.write(`${line}\n`), false, true)
 const signal = new AbortController().signal
-const issues: Issue[] = []
-const save = () => Bun.write(out, JSON.stringify({ spent: Math.round(budget.spent), issues }, null, 2))
+const before: { spent: number; issues: Issue[] } = (await Bun.file(out).exists())
+  ? await Bun.file(out).json()
+  : { spent: 0, issues: [] }
+const { issues } = before
+const save = () => Bun.write(out, JSON.stringify({ spent: before.spent + Math.round(budget.spent), issues }, null, 2))
 
 const ROOM = `How this room differs from the instructions above, which are otherwise in force:
 
@@ -96,38 +102,43 @@ async function sit(seat: string, brief: string, closing: SeatTool[]) {
   }
 }
 
-const finders = TEAMS.flatMap((team) => ROLES.map((role) => ({ team, role })))
+const finders = (issues.length > 0 ? [] : TEAMS).flatMap((team) => ROLES.map((role) => ({ team, role })))
 await inBatches(finders, settings.parallel, async ({ team, role }) => {
   const seat = `T${team} ${role.includes("Static") ? "static" : "dynamic"}`
   const brief = `You are ${role} of Team ${team} in Wave 1. Audit your team's domain and file every finding you can support.`
   await sit(seat, brief, [fileIssue(seat), rest("Close your part of Wave 1.", () => undefined)])
 })
 
-await inBatches([...issues], settings.parallel, async (issue) => {
-  const { number, by: _, ...body } = issue
-  const verdict: SeatTool = {
-    name: "verdict",
-    description: "Post the formal Wave-2 verdict. Call it once.",
-    schema: {
-      type: "object",
-      properties: {
-        label: {
-          type: "string",
-          enum: ["verified-p0", "verified-p1", "verified-p2", "verified-p3", "refuted", "rejected-unproven"],
+const pick = shuffled(issues, "wave 2").slice(0, sample ? Number(sample) : issues.length)
+await inBatches(
+  pick.filter((issue) => !issue.verdict),
+  settings.parallel,
+  async (issue) => {
+    const { number, by: _, ...body } = issue
+    const verdict: SeatTool = {
+      name: "verdict",
+      description: "Post the formal Wave-2 verdict. Call it once.",
+      schema: {
+        type: "object",
+        properties: {
+          label: {
+            type: "string",
+            enum: ["verified-p0", "verified-p1", "verified-p2", "verified-p3", "refuted", "rejected-unproven"],
+          },
+          proof: field("What you ran and what it printed, or the exact counter-proof."),
         },
-        proof: field("What you ran and what it printed, or the exact counter-proof."),
+        required: ["label", "proof"],
       },
-      required: ["label", "proof"],
-    },
-    brief: (i) => `#${number} ${i.label}`,
-    async run(i) {
-      issue.verdict = text(i, "label")
-      issue.proof = text(i, "proof")
-      await save()
-      return { content: "Posted.", ends: true }
-    },
-  }
-  const brief = `You are a Wave-2 agent. Follow the Wave-2 protocol for this one issue.\n\n${JSON.stringify(body, null, 2)}`
-  await sit(`W2 #${number}`, brief, [verdict])
-})
+      brief: (i) => `#${number} ${i.label}`,
+      async run(i) {
+        issue.verdict = text(i, "label")
+        issue.proof = text(i, "proof")
+        await save()
+        return { content: "Posted.", ends: true }
+      },
+    }
+    const brief = `You are a Wave-2 agent. Follow the Wave-2 protocol for this one issue.\n\n${JSON.stringify(body, null, 2)}`
+    await sit(`W2 #${number}`, brief, [verdict])
+  },
+)
 await save()
