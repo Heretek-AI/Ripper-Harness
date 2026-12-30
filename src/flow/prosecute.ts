@@ -24,18 +24,46 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
     if (ctx.signal.aborted || ctx.budget.gone) return
     finding.state = "on-trial"
     emit({ type: "finding", finding })
-    await tryOne(ctx, tree, finding, wayIn(findings, finding), raise)
+    const known = provenIn(findings, finding)
+    // Asking a few neighbours takes seconds. Finding the same way in again takes a seat many turns.
+    const same = await firstWhere(known.slice(0, 5), (earlier) => cures(finding, earlier, raise))
+    if (same) fold(finding, same)
+    else await tryOne(ctx, tree, finding, known[0], raise)
     emit({ type: "finding", finding })
     emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
   })
-  await foldTogether(findings, raise, (finding) => emit({ type: "finding", finding }))
+  // Two that were tried at the same time could not know of each other.
+  const proven = findings.filter((f) => f.state === "proven")
+  for (const [i, later] of proven.entries()) {
+    const same = await firstWhere(provenIn(proven.slice(0, i), later), (earlier) => cures(earlier, later, raise))
+    if (!same) continue
+    fold(later, same)
+    emit({ type: "finding", finding: later })
+  }
 }
 
-/** The proven finding closest to this one in the same file. Its repro is known to reach that file from outside. */
-const wayIn = (findings: Finding[], { accusation: { file, lines } }: Finding): Finding | undefined =>
+/** Proven findings in the same file, the closest first. */
+const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding): Finding[] =>
   findings
     .filter((f) => f.state === "proven" && f.accusation.file === file)
-    .sort((a, b) => Math.abs(a.accusation.lines[0] - lines[0]) - Math.abs(b.accusation.lines[0] - lines[0]))[0]
+    .sort((a, b) => Math.abs(a.accusation.lines[0] - lines[0]) - Math.abs(b.accusation.lines[0] - lines[0]))
+
+/** Whether the cure of one also satisfies the repro of the other. Then they are one defect, reported twice. */
+async function cures({ accusation: { file, cure } }: Finding, { accusation }: Finding, raise: Raise): Promise<boolean> {
+  const repro = accusation.repro!
+  const { said } = await fire(repro, () => raise((path, body) => (path === file ? applyCure(body, cure) : body)))
+  return said(repro.fixed)
+}
+
+function fold(finding: Finding, into: Finding): void {
+  finding.state = "dismissed"
+  finding.reason = `Same defect as ${into.id}: curing one cures the other.`
+}
+
+async function firstWhere<T>(items: T[], holds: (item: T) => Promise<boolean>): Promise<T | undefined> {
+  for (const item of items) if (await holds(item)) return item
+  return undefined
+}
 
 async function tryOne(
   ctx: RunContext,
@@ -98,6 +126,7 @@ async function tryOne(
       budget: ctx.budget,
       signal: ctx.signal,
       emit: ctx.emit,
+      maxTurns: 30,
     })
   } finally {
     await bench.dispose()
@@ -111,22 +140,4 @@ async function tryOne(
   finding.reason = dropped ? `Dropped: ${dropped}` : verdict!.reason
   if (verdict) finding.ruling = verdict.ruling
   if (verdict?.receipts[0]) finding.receipt = verdict.receipts[0]
-}
-
-/** If curing one defect also satisfies the other's repro, they are one defect reported twice. */
-async function foldTogether(findings: Finding[], raise: Raise, tell: (finding: Finding) => void): Promise<void> {
-  const proven = findings.filter((f) => f.state === "proven")
-  for (const [i, later] of proven.entries()) {
-    const { file, repro } = later.accusation
-    for (const earlier of proven.slice(0, i)) {
-      if (earlier.state !== "proven" || earlier.accusation.file !== file) continue
-      const { cure } = earlier.accusation
-      const { said } = await fire(repro!, () => raise((path, body) => (path === file ? applyCure(body, cure) : body)))
-      if (!said(repro!.fixed)) continue
-      later.state = "dismissed"
-      later.reason = `Same defect as ${earlier.id}: curing that one cures this one.`
-      tell(later)
-      break
-    }
-  }
 }
