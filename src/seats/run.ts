@@ -45,7 +45,7 @@ const REMIND_AT = [20, 10, 4]
 
 export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const { seat, role, model, tools, budget, signal, emit } = options
-  const maxTurns = options.maxTurns ?? 40
+  const maxTurns = options.maxTurns ?? 60
   const finish = (end: SeatEnd, note: string): SeatEnd => {
     emit({ type: "seat", seat, role, state: end === "closed" ? "closed" : "failed", note })
     return end
