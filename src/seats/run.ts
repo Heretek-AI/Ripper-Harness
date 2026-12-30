@@ -41,7 +41,7 @@ export interface SeatOptions {
 export type SeatEnd = "closed" | "silent" | "spent" | "refused" | "failed"
 
 /** Turns that are left when a seat is reminded of its limit. Most of what it suspects is lost if it only learns of it at the end. */
-const REMIND_AT = [20, 10, 4]
+const REMIND_AT = new Set([20, 10, 4])
 
 export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const { seat, role, model, tools, budget, signal, emit } = options
@@ -110,7 +110,7 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
       const left = maxTurns - n
       turn = await conversation.answer(
         results,
-        REMIND_AT.includes(left)
+        REMIND_AT.has(left)
           ? `${left} turns left. Hand in what you can already show before you look further, and keep one for ${closer}.`
           : undefined,
       )

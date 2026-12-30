@@ -25,12 +25,9 @@ await inBatches(KEY, 4, async (known) => {
         ).ruling === "proven"
   const after = (await fire(repro, benches(repaired))).said(known.open ? known.bug : known.fixed)
   if (!before || !after) wrong++
-  const early = before ? (cure === undefined ? "shown" : "proven") : "NOT SHOWN"
-  const late = after
-    ? known.open
-      ? "still there after PR 1431"
-      : "gone after PR 1431"
-    : "NOT AS EXPECTED AFTER PR 1431"
-  console.log(`${id.padEnd(30)}${file}:${start}  ${early}, ${late}`)
+  const early = cure === undefined ? "shown" : "proven"
+  const late = known.open ? "still there after PR 1431" : "gone after PR 1431"
+  const says = `${before ? early : "NOT SHOWN"}, ${after ? late : "NOT AS EXPECTED AFTER PR 1431"}`
+  console.log(`${id.padEnd(30)}${file}:${start}  ${says}`)
 })
 process.exit(wrong > 0 ? 1 : 0)

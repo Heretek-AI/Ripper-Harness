@@ -88,7 +88,7 @@ async function tryOne(
     name: "drop",
     description: "Give the charge up, because the code is right or nobody could reach the state it needs.",
     schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
-    brief: (i) => String(i.reason ?? "").slice(0, 160),
+    brief: (i) => (typeof i.reason === "string" ? i.reason.slice(0, 160) : ""),
     async run(input) {
       dropped = text(input, "reason")
       return { content: "Dropped.", ends: true }
@@ -125,7 +125,8 @@ async function tryOne(
             return { content: "Proven.", ends: true }
           }
           const last = verdict.receipts.at(-1)
-          return { content: `${verdict.reason}${last ? `\nThe last run: ${shown(last)}` : ""}`, failed: true }
+          const seen = last ? `\nThe last run: ${shown(last)}` : ""
+          return { content: verdict.reason + seen, failed: true }
         }),
         drop,
       ],

@@ -121,7 +121,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "hunter",
         model: ctx.model("hunter"),
         system: LENSES[lens],
-        brief: `Your lot, ${lot.lines} lines:\n${lot.files.map((f) => `- ${placeOf(f)}`).join("\n")}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
+        brief: `Your lot, ${lot.lines} lines:\n${filesOf(lot)}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
         tools: [
           look(bench, eyes),
           search(bench, code),
@@ -187,7 +187,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "confronter",
         model: ctx.model("confronter"),
         system: CONFRONTER,
-        brief: `Files:\n${lot.files.map((f) => `- ${placeOf(f)}`).join("\n")}\n\nStatements:\n${statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")}`,
+        brief: `Files:\n${filesOf(lot)}\n\nStatements:\n${numbered(statements)}`,
         tools: [
           look(bench),
           search(bench, code),
@@ -289,6 +289,10 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
   })
 }
 
+const filesOf = (lot: Lot) => lot.files.map((f) => `- ${placeOf(f)}`).join("\n")
+const numbered = (statements: Testimony[]) =>
+  statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")
+
 /** Readers use the only button they are given, also for what they agree with. So agreeing is one. */
 function settle(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
   return {
@@ -304,7 +308,7 @@ function settle(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
       },
       required: ["number", "ruling"],
     },
-    brief: (i) => `#${i.number} ${i.ruling} ${i.shows ?? ""}`,
+    brief: (i) => `#${i.number} ${i.ruling} ${typeof i.shows === "string" ? i.shows : ""}`,
     async run(input) {
       const statement = statements[integer(input, "number") - 1]
       if (!statement) return { content: `There is no statement ${input.number}.`, failed: true }
@@ -408,6 +412,20 @@ const MAX_STATEMENTS = 40
 /** Names nobody would write by accident: with a capital or an underscore inside. */
 const DECLARED = /\b(?:function|class|const|let|def|fn|func|interface|type|enum)\s+([A-Za-z$]\w*(?:[a-z][A-Z]|_)\w*)/g
 
+/** What a test file promises by the names of its tests. */
+function promisesOf(path: string, body: string, concerns: (words: string) => boolean): Testimony[] {
+  const at = (index: number) => body.slice(0, index).split("\n").length
+  const named = [...body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g)]
+    .filter((m) => concerns(m[2]!))
+    .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[2]}` }))
+  const python = [...body.matchAll(/^\s*def (test_\w{6,})/gm)].map((m) => ({
+    file: path,
+    line: at(m.index),
+    text: `Test: ${m[1]!.replaceAll("_", " ")}`,
+  }))
+  return [...named, ...python]
+}
+
 /** Everything anybody has said about a lot: its comments, the names of its tests, and documents that mention it. */
 export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   const read = (path: string) => Bun.file(join(tree.root, path)).text()
@@ -424,26 +442,18 @@ export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   // Tests and documents speak of whole files. Of a stretch, only those that name something declared there are heard.
   const partial = lot.files.some((f) => !f.whole)
   const names = lot.files.map((f) => basename(f.path))
-  const concerns = (words: string) =>
-    partial ? (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word)) : undefined
+  const namesOne = (words: string) => (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word))
+  const ofTests = (words: string) => !partial || namesOne(words)
+  const ofDocuments = (words: string) => (partial ? namesOne(words) : names.some((name) => words.includes(name)))
   const sources = new Set(pathsOf(tree, "source"))
   for (const path of pathsOf(tree, "test")) {
     const body = await read(path)
-    if (!importsOf(path, body, sources).some((target) => inLot.has(target))) continue
-    for (const m of body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g))
-      if (concerns(m[2]!) !== false)
-        statements.push({ file: path, line: body.slice(0, m.index).split("\n").length, text: `Test: ${m[2]}` })
-    for (const m of body.matchAll(/^\s*def (test_\w{6,})/gm))
-      statements.push({
-        file: path,
-        line: body.slice(0, m.index).split("\n").length,
-        text: `Test: ${m[1]!.replaceAll("_", " ")}`,
-      })
+    if (importsOf(path, body, sources).some((target) => inLot.has(target)))
+      statements.push(...promisesOf(path, body, ofTests))
   }
   for (const path of pathsOf(tree, "word"))
     for (const [i, line] of (await read(path)).split("\n").entries())
-      if (concerns(line) ?? names.some((name) => line.includes(name)))
-        statements.push({ file: path, line: i + 1, text: line.replace(/^[\s#>*|-]+/, "").trim() })
+      if (ofDocuments(line)) statements.push({ file: path, line: i + 1, text: line.replace(/^[\s#>*|-]+/, "").trim() })
   const weight = (s: Testimony) => s.text.match(ASSERTIVE)?.length ?? 0
   return statements
     .filter((s) => s.text.length > 12)

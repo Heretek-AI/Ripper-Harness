@@ -12,6 +12,7 @@ const shown = findings.filter((f) => f.state === "proven" || f.state === "disput
 await inBatches(shown, 4, async ({ id, accusation: { repro, file, title } }) => {
   if (!repro) return
   const { said } = await fire(repro, () => raise())
-  const now = said(repro.fixed) ? "gone       " : said(repro.bug) ? "still there" : "no answer  "
-  console.log(`${now} ${id} ${file} ${title}`)
+  const gone = said(repro.fixed) && "gone"
+  const there = said(repro.bug) && "still there"
+  console.log(`${(gone || there || "no answer").padEnd(11)} ${id} ${file} ${title}`)
 })

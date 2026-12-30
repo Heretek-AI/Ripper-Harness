@@ -50,7 +50,7 @@ The model is "factory", an OmniRoute route to `opencode-go/muse-ember-1.1`. Both
 
 | | Ripper | The prompt of #1280 |
 |---|---|---|
-| Read | `src/plugin/index.ts`, without comments, documents and tests | the whole repository, with all of them |
+| Read | the plugin, one file of 23,000 lines, without comments, documents and tests | the whole repository, with all of them |
 | Agents | 61 readers, 28 confronters, a prosecutor for each new charge, 94 arbiters | 24 on their own, 60 turns each, then 50 to check a sample |
 | Reported | 156 charges | 166 findings, duplicates included |
 | What became of them | 94 shown by running the code, 31 duplicates, 17 wrong, 14 not settled | of a random 50, a second agent upheld 45 and refuted 5 |

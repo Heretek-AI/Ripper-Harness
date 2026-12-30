@@ -44,26 +44,28 @@ export function open(directory = project, more: { agent?: unknown; session?: obj
     session: {
       create: async (args: any) => {
         const id = `ses_${++count}`
+        states.set(id, { id, time: { idle: 1 } })
+        transcripts.set(id, [])
         created.push({ id, ...args })
         await Bun.sleep(5)
         return { id }
       },
-      prompt: async () => ({ id: "msg" }),
-      get: async ({ sessionID }: any) => states.get(sessionID) ?? { id: sessionID, time: { idle: 1 } },
-      context: async ({ sessionID }: any) => transcripts.get(sessionID) ?? [],
-      interrupt: async () => ({}),
-      wait: async () => ({}),
-      remove: async ({ sessionID }: any) => {
+      prompt: () => Promise.resolve({ id: "msg" }),
+      get: ({ sessionID }: any) => Promise.resolve(states.get(sessionID) ?? { id: sessionID, time: { idle: 1 } }),
+      context: ({ sessionID }: any) => Promise.resolve(transcripts.get(sessionID) ?? []),
+      interrupt: () => Promise.resolve({}),
+      wait: () => Promise.resolve({}),
+      remove: ({ sessionID }: any) => {
         removed.push(sessionID)
-        return {}
+        return Promise.resolve({})
       },
       ...more.session,
     },
     ...(more.agent !== undefined && { agent: more.agent }),
     log: { info() {}, warn() {}, error() {}, debug() {} },
   })
-  const raw = async (tool: string, input: unknown, caller: unknown = { agent: "build" }): Promise<string> =>
-    (await tools.get(tool).execute(input, caller)).content.map((c: any) => c.text).join("\n")
+  const raw = async (tool: string, input: unknown, caller?: unknown): Promise<string> =>
+    (await tools.get(tool).execute(input, caller ?? { agent: "build" })).content.map((c: any) => c.text).join("\n")
   const call = async (tool: string, input: unknown, caller?: unknown): Promise<any> => {
     const text = await raw(tool, input, caller)
     if (text.startsWith("ERROR")) throw new Error(text)

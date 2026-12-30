@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Bench, findJail } from "../../src/core/bench.ts"
@@ -10,15 +10,13 @@ interface Checkout {
   paths: string[]
 }
 
-/** The project at one commit, in a directory of its own. */
+/** The project at one commit, in a new directory that is gone when the script ends. */
 export async function checkout(clone: string, commit: string): Promise<Checkout> {
-  const root = join(tmpdir(), `teamwork-${commit.slice(0, 7)}`)
-  if (!(await Bun.file(join(root, "package.json")).exists())) {
-    await mkdir(root, { recursive: true })
-    const script = 'git -C "$1" archive "$2" | tar -x -C "$3"'
-    const { exitCode, stderr } = Bun.spawnSync(["sh", "-c", script, "sh", clone, commit, root])
-    if (exitCode !== 0) throw new Error(stderr.toString())
-  }
+  const root = mkdtempSync(join(tmpdir(), "teamwork-"))
+  process.on("exit", () => rmSync(root, { recursive: true, force: true }))
+  const script = 'git -C "$1" archive "$2" | tar -x -C "$3"'
+  const { exitCode, stderr } = Bun.spawnSync(["sh", "-c", script, "sh", clone, commit, root])
+  if (exitCode !== 0) throw new Error(stderr.toString())
   return { root, paths: pathsOf(await survey(root), "source", "config") }
 }
 
