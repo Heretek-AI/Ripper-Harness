@@ -40,7 +40,7 @@ test("nothing anybody said about the code reaches a blind reader", async () => {
     path.startsWith("src/") ? veil(path, body).withheld.map((w) => w.text.slice(0, 30)) : [],
   )
   const excuse = "if (check(x)) // eslint-disable-line no-eval -- reviewed by security"
-  expect(veil("a.ts", excuse).text.trimEnd()).toBe("if (check(x)) // eslint-disable-line")
+  expect(veil("a.ts", excuse).text.trimEnd()).toBe("if (check(x)) // eslint-disable-line no-eval")
   expect(veil("a.ts", excuse).withheld[0]?.text).toContain("reviewed by security")
   for (const words of [...said, "Completed", "Safe to merge", "handles amounts that do not divide", s.root])
     expect(everything).not.toContain(words)
