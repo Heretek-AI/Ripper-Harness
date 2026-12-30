@@ -24,15 +24,19 @@ const PRAGMA =
 const SUPPRESSION =
   /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:@ts-|eslint|biome-|oxlint|prettier-|istanbul|c8 |v8 |nolint|noqa|pylint|pyright|mypy|ruff|fmt:|NOSONAR|nosec|shellcheck)[\w-]*/
 
-/** The checks it names are part of the switch. Words after them are not. */
-const NAMED = /^[=:\s]*[([]?[\w@/.=-]+(?:\s*,\s*[\w@/.=-]+)*[)\]]?(?=\s*(?:--|\/\/|\*\/|#|:\s|$))/
 /** These take a reason and nothing else. */
 const NAMELESS = /@ts-|NOSONAR/
 
+/** What switches a check off: the directive, and the checks it names. Words after them are not part of it. */
 function switchOf(comment: string): string {
-  const kept = SUPPRESSION.exec(comment)?.[0]
-  if (!kept) return ""
-  return NAMELESS.test(kept) ? kept : kept + (NAMED.exec(comment.slice(kept.length))?.[0] ?? "")
+  const kept = SUPPRESSION.exec(comment)?.[0] ?? ""
+  if (kept === "" || NAMELESS.test(kept)) return kept
+  const after = comment.slice(kept.length)
+  const lead = /^[=:\s([]*/.exec(after)![0]
+  const rest = after.slice(lead.length)
+  const named = rest.slice(0, rest.search(/--|\/\/|\*\/|#|:\s|$/)).trimEnd()
+  const checks = named.split(",").map((check) => check.trim())
+  return checks.every((check) => /^[^\s]+$/.test(check)) ? kept + lead + named : kept
 }
 
 export function veil(path: string, text: string): Veiled {

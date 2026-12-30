@@ -56,10 +56,10 @@ async function main(argv: string[]): Promise<number> {
       const symptoms = await examine(root, settings, call)
       if (flags.json) console.log(JSON.stringify(symptoms, null, 2))
       const paint = painter(process.stdout.isTTY)
-      const margin = " ".repeat(15)
+      const newline = `\n${" ".repeat(15)}`
       for (const { what, well, note } of flags.json ? [] : symptoms) {
         const state = paint(well ? "verdigris" : "blood", well ? "well" : "ill ")
-        console.log(`${state}  ${what.padEnd(8)} ${tame(note).replaceAll("\n", `\n${margin}`)}`)
+        console.log(`${state}  ${what.padEnd(8)} ${tame(note).replaceAll("\n", newline)}`)
       }
       return symptoms.every((s) => s.well) ? 0 : 1
     }

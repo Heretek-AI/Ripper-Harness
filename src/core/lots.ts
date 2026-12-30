@@ -80,16 +80,21 @@ function aliased(path: string, rest: string): string[] {
 }
 
 function pythonImports(path: string, text: string): string[] {
-  const names = (list: string) => list.replace(/#.*|\bas\s+\w+/g, "").match(/[.\w]+/g) ?? []
-  const plain = [...text.matchAll(/^\s*import\s+([^\n#;]+)/gm)].flatMap((m) => names(m[1]!))
-  const from = [...text.matchAll(/^\s*from\s+([.\w]+)\s+import\s+(\([^)]*\)|[^\n#;]+)/gm)].flatMap((m) => {
-    const dots = m[1]!.length - m[1]!.replace(/^\.+/, "").length
-    const rest = m[1]!.slice(dots).replaceAll(".", "/")
-    const base = dots > 0 ? join(dirname(path), "../".repeat(dots - 1), rest) : rest
+  const names = (list: string) => list.replace(/#.*|\bas +\w+/g, "").match(/[.\w]+/g) ?? []
+  const lines = text.split("\n").map((line) => line.trim())
+  return lines.flatMap((line, i) => {
+    const [word, module = "", then, ...rest] = line.split(/\s+/)
+    if (word === "import") return names(line.slice(6)).map((name) => name.replaceAll(".", "/"))
+    if (word !== "from" || !then?.startsWith("import")) return []
+    let list = [then.slice(6), ...rest].join(" ")
+    for (let n = i + 1; list.includes("(") && !list.includes(")") && n < lines.length; n++) list += `\n${lines[n]}`
+    const inside = module.replace(/^\.+/, "")
+    const dots = module.length - inside.length
+    const from = inside.replaceAll(".", "/")
+    const base = dots > 0 ? join(dirname(path), "../".repeat(dots - 1), from) : from
     // What follows `import` may be a module of its own.
-    return [base, ...names(m[2]!).map((member) => join(base, member))]
+    return [base, ...names(list).map((member) => join(base, member))]
   })
-  return [...plain.map((name) => name.replaceAll(".", "/")), ...from]
 }
 
 /** Files of this repository that a file imports by relative path or by the usual alias. */

@@ -43,22 +43,11 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     }
     if (input.cite) {
       const cite = object(input.cite, "cite")
-      const file = text(cite, "file")
-      const [from = 0, to = from] = Array.isArray(cite.lines) ? cite.lines.map(Number) : []
-      if (!surveyed(file)) return { text: said, backing: "rust", note: `there is no ${file}` }
-      if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 1 && to >= from))
-        return { text: said, backing: "rust", note: `${from}-${to} is not a range of lines` }
-      const body = await Bun.file(join(tree.root, file))
-        .text()
-        .catch(() => "")
-      const all = veil(file, body).text.split("\n")
-      if (to > all.length) return { text: said, backing: "rust", note: `${file} has only ${all.length} lines` }
-      const quoted = all.slice(from - 1, to).join("\n")
-      const squash = (s: string) => s.replace(/\s+/g, "")
-      const excerpt = squash(text(cite, "excerpt"))
-      if (excerpt.length > 7 && squash(quoted).includes(excerpt))
-        return { text: said, backing: "cited", note: `${file}:${from}` }
-      return { text: said, backing: "rust", note: `the quoted code is not at ${file}:${from}` }
+      const where = text(cite, "file")
+      const wrong = surveyed(where) ? await misquote(join(tree.root, where), cite) : `there is no ${where}`
+      return wrong
+        ? { text: said, backing: "rust", note: wrong }
+        : { text: said, backing: "cited", note: `${where}:${(cite.lines as number[])[0]}` }
     }
     return { text: said, backing: "rust", note: "no evidence was offered" }
   }
@@ -198,6 +187,18 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     await bench.dispose()
   }
   return statements
+}
+
+/** Why a citation does not hold, or undefined. */
+async function misquote(path: string, cite: Record<string, unknown>): Promise<string | undefined> {
+  const [from = 0, to = from] = Array.isArray(cite.lines) ? cite.lines.map(Number) : []
+  const lines = veil(path, await Bun.file(path).text()).text.split("\n")
+  if (![from, to].every(Number.isInteger) || from < 1 || to < from || to > lines.length)
+    return `${from}-${to} is not a range of its ${lines.length} lines`
+  const squash = (s: string) => s.replace(/\s+/g, "")
+  const excerpt = squash(text(cite, "excerpt"))
+  const quoted = squash(lines.slice(from - 1, to).join(""))
+  return excerpt.length > 7 && quoted.includes(excerpt) ? undefined : `the quoted code is not at line ${from}`
 }
 
 const thread = (earlier: string[]) =>
