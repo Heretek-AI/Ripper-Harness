@@ -40,11 +40,12 @@ export interface SeatOptions {
 
 export type SeatEnd = "closed" | "silent" | "spent" | "refused" | "failed"
 
-const WARN_AT = 4
+/** Turns that are left when a seat is reminded of its limit. Most of what it suspects is lost if it only learns of it at the end. */
+const REMIND_AT = new Set([20, 10, 4])
 
 export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const { seat, role, model, tools, budget, signal, emit } = options
-  const maxTurns = options.maxTurns ?? 40
+  const maxTurns = options.maxTurns ?? 60
   const finish = (end: SeatEnd, note: string): SeatEnd => {
     emit({ type: "seat", seat, role, state: end === "closed" ? "closed" : "failed", note })
     return end
@@ -60,7 +61,9 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   let nudges = 0
   try {
     if (budget.gone) return finish("spent", "the token budget ran out")
-    let turn: Turn = await conversation.say(options.brief)
+    let turn: Turn = await conversation.say(
+      `${options.brief}\n\nYou have ${maxTurns} turns. One turn can hold several tool calls.`,
+    )
     for (let n = 1; ; n++) {
       budget.add(turn.usage)
       emit({ type: "usage", usage: turn.usage, model: model.id })
@@ -107,7 +110,9 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
       const left = maxTurns - n
       turn = await conversation.answer(
         results,
-        left === WARN_AT ? `${left} turns left. Finish and call ${closer}.` : undefined,
+        REMIND_AT.has(left)
+          ? `${left} turns left. Hand in what you can already show before you look further, and keep one for ${closer}.`
+          : undefined,
       )
     }
   } catch (error) {

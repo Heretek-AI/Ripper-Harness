@@ -60,7 +60,7 @@ Put this in `~/.config/ripper/config.json`, with a model you have access to:
 }
 ```
 
-`seats` is optional. An arbiter from another vendor shares fewer blind spots with the readers. The seats are `hunter`, `confronter`, `arbiter`, `clerk`, `inquisitor`, `smith` and `oracle`.
+`seats` is optional. An arbiter from another vendor shares fewer blind spots with the readers. The seats are `hunter`, `confronter`, `prosecutor`, `arbiter`, `clerk`, `inquisitor`, `smith` and `oracle`.
 
 Then run `ripper doctor --call`. It says what is missing.
 
@@ -103,8 +103,8 @@ Memory is in `.ripper/ledger.jsonl`. You can commit it. On another machine the q
 
 ## What it cannot do
 
-- **No real model has been measured on it yet.** The test suite covers the harness with scripted models, including ones that cheat. How many real bugs it finds with your model is a number nobody has.
-- **A proof shows that behaviour changes, not that it was wrong.** The accuser writes both the repro and the cure. The arbiter gives a second opinion, and `disputed` means the last word is yours.
+- **It misses defects that a plain prompt finds.** In [the first trial with a real model](https://github.com/Heretek-AI/Ripper-Harness/blob/main/trials/teamwork-fa59b71/README.md#results-of-2026-12-30), it showed 94 defects by running the code, but only 2 of the 16 known ones. The same model with a long prompt found about 10. Ripper is weak at checks that are missing altogether, such as who may call a tool.
+- **A proof shows that behaviour changes, not that it was wrong.** The seats that accuse also write the repro and the cure. The arbiter gives a second opinion, and `disputed` means the last word is yours.
 - **An audit is not cheap.** Two readers go over every lot, and more follow if they miss what was planted. Try `--lots 3` first, and set `tokens`.
 - **The sandbox is Linux only.** Commands written by a model run in bubblewrap, without network, your home directory, or the original repository. Elsewhere you have to pass `--no-sandbox`, and then they run as you.
 - **Some languages are read more finely than others.** See [the design](docs/DESIGN.md#limits).

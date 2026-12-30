@@ -8,18 +8,18 @@ import { basename, join } from "node:path"
 import { Bench, inBatches } from "../core/bench.ts"
 import { crossExamine, type Lie } from "../core/docs.ts"
 import { type Holding, Ledger } from "../core/ledger.ts"
-import { cutLots, importsOf, type Lot } from "../core/lots.ts"
+import { cutLots, importsOf, type Lot, type Part, stretch } from "../core/lots.ts"
 import { type Defect, defectsIn, shuffled } from "../core/mutate.ts"
-import { fire } from "../core/probe.ts"
-import { type Accusation, applyCure, objection, prove, type Raise } from "../core/proof.ts"
+import { type Charge, objection } from "../core/proof.ts"
 import { intact, seal } from "../core/seal.ts"
 import { pathsOf, sha, survey, type Tree } from "../core/tree.ts"
 import { type Testimony, veil } from "../core/veil.ts"
 import { ARBITER, CONFRONTER, LENSES } from "../seats/prompts.ts"
-import { runSeat, type SeatEnd, type SeatTool, text } from "../seats/run.ts"
+import { integer, runSeat, type SeatEnd, type SeatTool, text } from "../seats/run.ts"
 import { accuse, Eyes, list, look, rest, run, search } from "../seats/tools.ts"
 import { blindBench, decrees, ground, type RunContext } from "./context.ts"
 import type { Emit, Finding, Reckoning } from "./events.ts"
+import { prosecute } from "./prosecute.ts"
 
 export interface AuditOptions {
   scope?: string[]
@@ -74,7 +74,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   }
 
   /** Takes an accusation from a seat. Ones about planted defects are ticked off and never reach the docket. */
-  const hear = (by: string, planted: Planted[]) => async (accusation: Accusation) => {
+  const hear = (by: string, planted: Planted[]) => async (accusation: Charge) => {
     const { file, lines } = accusation
     // A path from a model is only read here when it is one of the project's own.
     const original = tree.files.some((f) => f.path === file) ? await Bun.file(join(ctx.root, file)).text() : undefined
@@ -92,7 +92,8 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
       .slice(lines[0] - 1, lines[1])
       .join("\n")
     const finding: Finding = {
-      id: sha(`${file}${lines}${accusation.title}`).slice(0, 6),
+      // Two readers can say the same of the same lines, in the same words.
+      id: sha(`${file}${lines}${accusation.title}${findings.length}`).slice(0, 6),
       accusation,
       by,
       state: "accused",
@@ -120,7 +121,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "hunter",
         model: ctx.model("hunter"),
         system: LENSES[lens],
-        brief: `Your lot, ${lot.lines} lines:\n${lot.files.map((f) => `- ${f.path} (${f.lines} lines)`).join("\n")}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
+        brief: `Your lot, ${lot.lines} lines:\n${filesOf(lot)}\n\nThe rest of the repository is here to read, but accuse only code in your lot.${decreed}`,
         tools: [
           look(bench, eyes),
           search(bench, code),
@@ -131,10 +132,10 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
               ? { content: `You have used all ${MAX_ACCUSATIONS} accusations.`, failed: true }
               : charge(a),
           ),
-          rest("Close your case. Refused until you have looked at every file in your lot.", () => {
+          rest("Close your case. Refused until you have looked at all of your lot.", () => {
             const unread = eyes.unread(lot.files)
             return unread.length > 0
-              ? `You have not read: ${unread.join(", ")}. Look at all of each file first.`
+              ? `You have not read: ${unread.map(placeOf).join(", ")}. Look at all of it first.`
               : undefined
           }),
         ],
@@ -186,13 +187,13 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         role: "confronter",
         model: ctx.model("confronter"),
         system: CONFRONTER,
-        brief: `Files:\n${lot.files.map((f) => `- ${f.path}`).join("\n")}\n\nStatements:\n${statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")}`,
+        brief: `Files:\n${filesOf(lot)}\n\nStatements:\n${numbered(statements)}`,
         tools: [
           look(bench),
           search(bench, code),
           list(code),
           run(bench),
-          refute(statements, lies, emit),
+          settle(statements, lies, emit),
           accuse(hear(seat, [])),
           rest("Close your case when you have checked every statement.", () => undefined),
         ],
@@ -206,7 +207,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     }
   })
 
-  await tryAll(ctx, tree, findings)
+  await prosecute(ctx, tree, findings)
   await arbitrate(ctx, tree, findings)
 
   emit({ type: "stage", stage: "reckon", note: "grading the auditors" })
@@ -220,7 +221,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   const report: AuditReport = {
     tree: tree.print,
     at: new Date().toISOString(),
-    models: [...new Set((["hunter", "confronter", "arbiter"] as const).map((s) => ctx.model(s).id))],
+    models: [...new Set((["hunter", "confronter", "prosecutor", "arbiter"] as const).map((s) => ctx.model(s).id))],
     reckoning,
     findings,
     lies,
@@ -231,46 +232,6 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   return report
 }
 
-/** Runs the proof protocol on every accusation, then folds together the ones that share a cause. */
-async function tryAll(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
-  const { emit } = ctx
-  emit({ type: "stage", stage: "prove", note: `${findings.length} accusations go to proof` })
-  const paths = tree.files.map((f) => f.path)
-  const raise: Raise = (rewrite) => Bench.raise({ ...ground(ctx), paths, ...(rewrite && { rewrite }) })
-  let done = 0
-  await inBatches(findings, ctx.settings.parallel, async (finding) => {
-    if (ctx.signal.aborted) return
-    finding.state = "on-trial"
-    emit({ type: "finding", finding })
-    const original = await Bun.file(join(ctx.root, finding.accusation.file))
-      .text()
-      .catch(() => undefined)
-    const verdict = await prove(finding.accusation, original, raise)
-    finding.ruling = verdict.ruling
-    finding.reason = verdict.reason
-    if (verdict.receipts[0]) finding.receipt = verdict.receipts[0]
-    finding.state = verdict.ruling === "proven" ? "proven" : "dismissed"
-    emit({ type: "finding", finding })
-    emit({ type: "progress", done: ++done, total: findings.length, what: "proofs" })
-  })
-  // If curing one defect also satisfies the other's repro, they are one defect reported twice.
-  const proven = findings.filter((f) => f.state === "proven")
-  for (const [i, later] of proven.entries()) {
-    for (const earlier of proven.slice(0, i)) {
-      if (earlier.state !== "proven" || earlier.accusation.file !== later.accusation.file) continue
-      const { cure, file } = earlier.accusation
-      const { said } = await fire(later.accusation.repro, () =>
-        raise((path, body) => (path === file ? applyCure(body, cure) : body)),
-      )
-      if (!said(later.accusation.repro.fixed)) continue
-      later.state = "dismissed"
-      later.reason = `Same defect as ${earlier.id}: curing that one cures this one.`
-      emit({ type: "finding", finding: later })
-      break
-    }
-  }
-}
-
 /** A fresh seat reads each proven defect without the accuser's story and says what it means. */
 async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
   const proven = findings.filter((f) => f.state === "proven")
@@ -278,8 +239,8 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
   ctx.emit({ type: "stage", stage: "arbitrate", note: `${proven.length} proven defects need a second opinion` })
   const code = pathsOf(tree, "source", "config")
   await inBatches(proven, ctx.settings.parallel, async (finding) => {
-    if (ctx.signal.aborted || ctx.budget.gone) return
     const { accusation: a } = finding
+    if (ctx.signal.aborted || ctx.budget.gone || !a.repro) return
     const bench = await blindBench(ctx, tree)
     const rule: SeatTool = {
       name: "rule",
@@ -320,7 +281,7 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
         budget: ctx.budget,
         signal: ctx.signal,
         emit: ctx.emit,
-        maxTurns: 16,
+        maxTurns: 30,
       })
     } finally {
       await bench.dispose()
@@ -328,30 +289,42 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
   })
 }
 
-function refute(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
+const filesOf = (lot: Lot) => lot.files.map((f) => `- ${placeOf(f)}`).join("\n")
+const numbered = (statements: Testimony[]) =>
+  statements.map((s, i) => `${i + 1}. [${s.file}:${s.line}] ${s.text}`).join("\n")
+
+/** Readers use the only button they are given, also for what they agree with. So agreeing is one. */
+function settle(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
   return {
-    name: "refute",
-    description: "Record that a statement is wrong and the code is right.",
+    name: "settle",
+    description:
+      "Record what you found out about a statement. `holds`: the code does this. `wrong`: the code does something else, and the code is right. `open`: this code does not say, or the statement is cut short or too vague to be wrong.",
     schema: {
       type: "object",
       properties: {
         number: { type: "integer" },
-        shows: { type: "string", description: "What the code does instead, with file:line." },
+        ruling: { type: "string", enum: ["holds", "wrong", "open"] },
+        shows: { type: "string", description: "For `wrong`: what the code does instead, with file:line." },
       },
-      required: ["number", "shows"],
+      required: ["number", "ruling"],
     },
-    brief: (i) => `#${i.number} ${i.shows}`,
+    brief: (i) => `#${i.number} ${i.ruling} ${typeof i.shows === "string" ? i.shows : ""}`,
     async run(input) {
-      const statement = statements[Number(input.number) - 1]
+      const statement = statements[integer(input, "number") - 1]
       if (!statement) return { content: `There is no statement ${input.number}.`, failed: true }
-      lies.push({
-        doc: statement.file,
-        line: statement.line,
-        says: statement.text,
-        shows: text(input, "shows"),
-        check: "comment",
-      })
-      emit({ type: "lies", lies: lies.slice(-1) })
+      const ruling = text(input, "ruling")
+      if (!["holds", "wrong", "open"].includes(ruling))
+        return { content: "`ruling` is `holds`, `wrong` or `open`.", failed: true }
+      if (ruling === "wrong") {
+        lies.push({
+          doc: statement.file,
+          line: statement.line,
+          says: statement.text,
+          shows: text(input, "shows"),
+          check: "comment",
+        })
+        emit({ type: "lies", lies: lies.slice(-1) })
+      }
       return "Recorded."
     },
   }
@@ -372,13 +345,15 @@ export function reckon(
   const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
   const deliberate =
     disputed > 0 ? ` ${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
+  const accusations = untried === 1 ? "accusation" : "accusations"
+  const open = untried > 0 ? ` ${untried} ${accusations} never went to trial.` : ""
   if (proven + disputed > 0)
     return {
       ...base,
       verdict: "guilty",
-      because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate} ${share}`,
+      because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate}${open} ${share}`,
     }
-  if (untried > 0) return { ...base, verdict: "blind", because: `${untried} accusations never went to trial. ${share}` }
+  if (open) return { ...base, verdict: "blind", because: `${open.trim()} ${share}` }
   if (lots.unheard > 0)
     return {
       ...base,
@@ -398,7 +373,9 @@ export function reckon(
 
 async function plant(root: string, lot: Lot, count: number, seed: string): Promise<Planted[]> {
   const options = await Promise.all(
-    lot.files.map(async (f) => defectsIn(f.path, await Bun.file(join(root, f.path)).text(), 6, seed, true)),
+    lot.files.map(async (f) =>
+      defectsIn(f.path, await Bun.file(join(root, f.path)).text(), 6, seed, true, [f.from, f.from + f.lines - 1]),
+    ),
   )
   const chosen: Defect[] = []
   for (const defect of shuffled(options.flat(), `${seed}${lot.id}`)) {
@@ -413,7 +390,7 @@ const withDefects = (path: string, original: string, planted: Defect[]): string 
   planted.filter((d) => d.file === path).reduce((body, d) => transplant(original, body, d), original)
 
 /** True when the cure changes the planted line. Pointing at the neighbourhood earns nothing. */
-function rewrites({ cure }: Accusation, planted: Defect): boolean {
+function rewrites({ cure }: Charge, planted: Defect): boolean {
   if (planted.line < cure.start || planted.line > cure.end || cure.end - cure.start > 20) return false
   const line = planted.text.split("\n")[planted.line - 1]!.trim()
   return line === "" || !cure.text.split("\n").some((l) => l.trim() === line)
@@ -428,34 +405,60 @@ function transplant(original: string, body: string, defect: Defect): string {
   return out.join("\n")
 }
 
+const placeOf = ({ path, from, lines, whole }: Part): string =>
+  whole ? `${path} (${lines} lines)` : `${path}, lines ${from}-${from + lines - 1} (${lines} lines)`
+
 const ASSERTIVE =
   /\b(always|never|must|only|cannot|can't|guarantee\w*|ensure\w*|safe\w*|valid\w*|return\w*|throw\w*|reject\w*|null|undefined|empty|at most|at least|exactly|already|atomic\w*|sanitiz\w*|escap\w*|TODO|FIXME|HACK|assum\w*)\b/gi
 const MAX_STATEMENTS = 40
+/** Names nobody would write by accident: with a capital or an underscore inside. */
+const DECLARED = /\b(?:function|class|const|let|def|fn|func|interface|type|enum)\s+([A-Za-z$]\w*(?:[a-z][A-Z]|_)\w*)/g
+
+/** What a test file promises by the names of its tests. */
+function promisesOf(path: string, body: string, concerns: (words: string) => boolean): Testimony[] {
+  const at = (index: number) => body.slice(0, index).split("\n").length
+  const named = [...body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g)]
+    .filter((m) => concerns(m[2]!))
+    .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[2]}` }))
+  const python = [...body.matchAll(/^[ \t]*def (test_\w{6,})/gm)]
+    .filter((m) => concerns(m[1]!))
+    .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[1]!.replaceAll("_", " ")}` }))
+  return [...named, ...python]
+}
 
 /** Everything anybody has said about a lot: its comments, the names of its tests, and documents that mention it. */
 export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   const read = (path: string) => Bun.file(join(tree.root, path)).text()
   const inLot = new Set(lot.files.map((f) => f.path))
   const statements: Testimony[] = []
-  for (const { path } of lot.files) statements.push(...veil(path, await read(path)).withheld)
+  const declared = new Set<string>()
+  for (const part of lot.files) {
+    const body = await read(part.path)
+    const inside = ({ line }: Testimony) => line >= part.from && line < part.from + part.lines
+    statements.push(...veil(part.path, body).withheld.filter((said) => part.whole || inside(said)))
+    if (part.whole) continue
+    for (const [, name] of stretch(body, part).matchAll(DECLARED)) declared.add(name!)
+  }
+  // Tests and documents speak of whole files. Of a stretch, only those that name something declared there are heard.
+  const partial = lot.files.some((f) => !f.whole)
+  const names = lot.files.map((f) => basename(f.path))
+  // A Python test carries the name of what it tests inside its own: test_parse_line_keeps_tabs.
+  const within = (test: string) => [...declared].some((name) => `${test}_`.includes(`_${name.replace(/^_+/, "")}_`))
+  const namesOne = (words: string) =>
+    (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word) || (word.startsWith("test_") && within(word)))
+  const ofTests = (words: string) => !partial || namesOne(words)
+  const ofDocuments = (words: string) => (partial ? namesOne(words) : names.some((name) => words.includes(name)))
   const sources = new Set(pathsOf(tree, "source"))
   for (const path of pathsOf(tree, "test")) {
     const body = await read(path)
-    if (!importsOf(path, body, sources).some((target) => inLot.has(target))) continue
-    for (const m of body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g))
-      statements.push({ file: path, line: body.slice(0, m.index).split("\n").length, text: `Test: ${m[2]}` })
-    for (const m of body.matchAll(/^\s*def (test_\w{6,})/gm))
-      statements.push({
-        file: path,
-        line: body.slice(0, m.index).split("\n").length,
-        text: `Test: ${m[1]!.replaceAll("_", " ")}`,
-      })
+    if (importsOf(path, body, sources).some((target) => inLot.has(target)))
+      statements.push(...promisesOf(path, body, ofTests))
   }
-  const names = lot.files.map((f) => basename(f.path))
-  for (const path of pathsOf(tree, "word"))
-    for (const [i, line] of (await read(path)).split("\n").entries())
-      if (names.some((name) => line.includes(name)))
-        statements.push({ file: path, line: i + 1, text: line.replace(/^[\s#>*|-]+/, "").trim() })
+  for (const file of pathsOf(tree, "word")) {
+    const lines = (await read(file)).split("\n").map((text, i) => ({ file, line: i + 1, text }))
+    for (const said of lines.filter((l) => ofDocuments(l.text)))
+      statements.push({ ...said, text: said.text.replace(/^[\s#>*|-]+/, "").trim() })
+  }
   const weight = (s: Testimony) => s.text.match(ASSERTIVE)?.length ?? 0
   return statements
     .filter((s) => s.text.length > 12)
@@ -472,7 +475,7 @@ async function save(tree: Tree, report: AuditReport): Promise<Holding[]> {
   )
   const ledger = await Ledger.open(tree.root)
   for (const { state, accusation: a, receipt } of report.findings) {
-    if ((state !== "proven" && state !== "disputed") || !receipt) continue
+    if ((state !== "proven" && state !== "disputed") || !receipt || !a.repro) continue
     const claim = await ledger.record({
       question: `Is this still wrong in ${a.file}: ${a.title}?`,
       deps: [a.file],

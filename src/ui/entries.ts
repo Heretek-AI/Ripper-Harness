@@ -380,9 +380,9 @@ function plate({ files, total, readAt }: Plate, { width, now, state }: Scene): L
   const cells = Math.ceil(total / perCell) * stretch
   const marks = new Map<number, { state: Finding["state"]; at: number }>()
   for (const { finding, at } of state.docket.values()) {
-    const file = files.find((f) => f.path === finding.accusation.file)
-    if (file)
-      marks.set(Math.floor((file.start + finding.accusation.lines[0] - 1) / perCell), { state: finding.state, at })
+    const { file, lines } = finding.accusation
+    const part = files.find((f) => f.path === file && lines[0] >= f.from && lines[0] < f.from + f.lines)
+    if (part) marks.set(Math.floor((part.start + lines[0] - part.from) / perCell), { state: finding.state, at })
   }
   const rows: Line[] = []
   for (let from = 0; from < cells; from += across) {
@@ -465,9 +465,9 @@ export function drawFinding(finding: Finding, width: number, now: number, at: nu
     ...title("the proof"),
     ...wrap(finding.reason ?? "Not tried yet.", inner, ink(finding.state === "dismissed" ? HUE.ash : HUE.bone)),
     [],
-    line(`$ ${a.repro.command}`, ink(HUE.brass)),
+    ...(a.repro ? [line(`$ ${a.repro.command}`, ink(HUE.brass))] : []),
     ...said.map((row) => line(row, ash)),
-    ...a.repro.files.flatMap((f) => [[], line(f.path, ink(HUE.steel)), ...code(f.content.trimEnd(), HUE.ash)]),
+    ...(a.repro?.files ?? []).flatMap((f) => [[], line(f.path, ink(HUE.steel)), ...code(f.content.trimEnd(), HUE.ash)]),
     ...title("the cure"),
     line(`${a.file}:${span([a.cure.start, a.cure.end])} becomes`, ink(HUE.soot)),
     ...cure.map((row) => fit(line(row, ink(HUE.verdigris)), inner)),

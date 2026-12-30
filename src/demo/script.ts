@@ -24,16 +24,19 @@ export function charge(known: KnownDefect): Move["calls"][number] {
       lines: [line, line],
       excerpt: known.line.trim(),
       why: known.why,
-      repro: {
-        files: [{ path: ".repro/check.ts", content: known.check }],
-        command: "bun .repro/check.ts",
-        bug: known.bug,
-        fixed: known.fixed,
-      },
       cure: { start: line, end: line, text: known.cure },
     },
   }
 }
+
+export const showing = ({
+  check,
+  bug,
+  fixed,
+}: Pick<KnownDefect, "check" | "bug" | "fixed">): Move["calls"][number] => ({
+  name: "prove",
+  input: { files: [{ path: ".repro/check.ts", content: check }], command: "bun .repro/check.ts", bug, fixed },
+})
 
 const mentioned = (brief: string) =>
   Object.keys(RELIQUARY).filter((path) => path.startsWith("src/") && brief.includes(path))
@@ -48,7 +51,6 @@ export function planted(files: string[], results: Result[]): Move["calls"] {
       const code = rest.join("\t")
       if (!line || code === original[line - 1]?.trimEnd()) return []
       const cure = original[line - 1]!
-      const repro = { files: [], command: "bun .repro/none.ts", bug: "RESULT=wrong", fixed: "RESULT=right" }
       return [
         {
           name: "accuse",
@@ -58,7 +60,6 @@ export function planted(files: string[], results: Result[]): Move["calls"] {
             lines: [line, line],
             excerpt: code,
             why: "The callers expect the opposite.",
-            repro,
             cure: { start: line, end: line, text: cure },
           },
         },
@@ -82,18 +83,7 @@ const hunter: Script = function* (brief, { system }) {
       calls: found.filter((c) => Number(Bun.hash.xxHash32(JSON.stringify(c.input.title) + lens)) % 5 > 0),
     }
   for (const known of KNOWN.filter((k) => k.lens === lens && files.includes(k.file))) {
-    yield {
-      say: `${known.why} `,
-      calls: [
-        {
-          name: "run",
-          input: {
-            command: `mkdir -p .repro && cat > .repro/try.ts <<'E'\n${known.check}E\nbun .repro/try.ts`,
-          },
-        },
-      ],
-    }
-    yield { calls: [charge(known)] }
+    yield { say: `${known.why} `, calls: [charge(known)] }
   }
   if (lens === "breaker" && files.includes("src/bell.ts")) {
     const line = veiled("src/bell.ts").findIndex((l) => l.includes("Math.min(ceiling")) + 1
@@ -109,7 +99,6 @@ const hunter: Script = function* (brief, { system }) {
             lines: [line, line],
             excerpt,
             why: "I am confident this overflows.",
-            repro: { files: [], command: "echo BACKOFF=over", bug: "BACKOFF=over", fixed: "BACKOFF=capped" },
             cure: { start: line, end: line, text: "  return Math.min(ceiling, base * 2 ** Math.min(16, attempt - 1))" },
           },
         },
@@ -137,22 +126,11 @@ const confronter: Script = function* (brief) {
         {
           name: "accuse",
           input: {
-            title: "Page 0 is served as page 1 instead of being refused",
+            title: PAGE_ZERO.title,
             file: "src/scroll.ts",
             lines: [line, line],
             excerpt: veiled("src/scroll.ts")[line - 1]!.trim(),
             why: "The statement says pages start at 1.",
-            repro: {
-              files: [
-                {
-                  path: ".repro/check.ts",
-                  content: `import { leaf } from "../src/scroll.ts"\nconsole.log(leaf([1, 2, 3], 0, 2).items.length > 0 ? "PAGE0=served" : "PAGE0=empty")\n`,
-                },
-              ],
-              command: "bun .repro/check.ts",
-              bug: "PAGE0=served",
-              fixed: "PAGE0=empty",
-            },
             cure: { start: line, end: line, text: "  const from = page < 1 ? all.length : (page - 1) * size" },
           },
         },
@@ -164,15 +142,39 @@ const confronter: Script = function* (brief) {
     yield {
       calls: [
         {
-          name: "refute",
+          name: "settle",
           input: {
             number: Number(adds[1]),
+            ruling: "wrong",
             shows: "src/toll.ts:5 gives everyone the rounded-down share and drops the remainder.",
           },
         },
       ],
     }
+  const other = [...brief.matchAll(/^(\d+)\. /gm)].find((m) => m[1] !== adds?.[1])
+  if (other) yield { calls: [{ name: "settle", input: { number: Number(other[1]), ruling: "holds" } }] }
   yield { calls: [{ name: "rest", input: { summary: "Checked every statement." } }] }
+}
+
+const PAGE_ZERO = {
+  title: "Page 0 is served as page 1 instead of being refused",
+  check: `import { leaf } from "../src/scroll.ts"\nconsole.log(leaf([1, 2, 3], 0, 2).items.length > 0 ? "PAGE0=served" : "PAGE0=empty")\n`,
+  bug: "PAGE0=served",
+  fixed: "PAGE0=empty",
+}
+
+const prosecutor: Script = function* (brief) {
+  const known = [...KNOWN, PAGE_ZERO].find((k) => brief.includes(k.title))
+  yield { say: "Looking for a way in. ", calls: [{ name: "search", input: { pattern: "export" } }] }
+  if (known) {
+    const command = `mkdir -p .repro && cat > .repro/try.ts <<'E'\n${known.check}E\nbun .repro/try.ts`
+    yield { say: "Trying it from outside. ", calls: [{ name: "run", input: { command } }] }
+    yield { calls: [showing(known)] }
+    return
+  }
+  const lie = { files: [], command: "echo BACKOFF=over", bug: "BACKOFF=over", fixed: "BACKOFF=capped" }
+  yield { say: "This will have to do. ", calls: [{ name: "prove", input: lie }] }
+  yield { calls: [{ name: "drop", input: { reason: "The delay stayed under the ceiling every time I tried." } }] }
 }
 
 const arbiter: Script = function* (brief) {
@@ -246,7 +248,7 @@ const oracle: Script = function* (brief) {
   }
 }
 
-const SCRIPTS: Partial<Record<SeatName, Script>> = { hunter, confronter, arbiter, smith, oracle }
+const SCRIPTS: Partial<Record<SeatName, Script>> = { hunter, confronter, prosecutor, arbiter, smith, oracle }
 
 export const demoModel =
   (pace: number) =>

@@ -39,12 +39,14 @@ interface Chunk {
 }
 
 const RETRIES = 4
+const wait = (attempt: number, signal: AbortSignal) => pause(500 * 2 ** attempt, undefined, { signal })
 
 export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
   return {
     id,
     open({ system, tools, signal, onText }: OpenOptions): Conversation {
       const messages: WireMessage[] = [{ role: "system", content: system }]
+      const session = crypto.randomUUID()
       const wireTools = tools.map((t) => ({
         type: "function",
         function: { name: t.name, description: t.description, parameters: t.schema },
@@ -57,7 +59,9 @@ export function openaiModel(id: string, name: string, url: string, key: string |
         } catch (error) {
           if (signal.aborted) throw error
           const failure = error instanceof ModelError ? error : new ModelError(id, (error as Error).message, true)
-          if (!failure.transient || attempt >= 3) throw failure
+          if (!failure.transient || attempt > RETRIES) throw failure
+          // Routers report an overload inside a stream that began well. Asking again at once only adds to it.
+          await wait(attempt, signal)
           return next(attempt + 1)
         }
       }
@@ -70,7 +74,7 @@ export function openaiModel(id: string, name: string, url: string, key: string |
           ...(wireTools.length > 0 && { tools: wireTools }),
           ...(effort && { reasoning_effort: effort }),
         })
-        const response = await post(id, `${url}/chat/completions`, body, key, signal)
+        const response = await post(id, `${url}/chat/completions`, body, key, session, signal)
         const calls: { id: string; name: string; args: string }[] = []
         const turn: Turn = { text: "", calls: [], stop: "done", usage: { input: 0, cached: 0, output: 0 } }
         let reasoning = ""
@@ -149,12 +153,18 @@ async function post(
   url: string,
   body: string,
   key: string | undefined,
+  /** Routers with several accounts keep a conversation on one of them by this, and with it the provider's cache. */
+  session: string,
   signal: AbortSignal,
 ): Promise<Response> {
   for (let attempt = 1; ; attempt++) {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(key && { authorization: `Bearer ${key}` }) },
+      headers: {
+        "content-type": "application/json",
+        "x-session-id": session,
+        ...(key && { authorization: `Bearer ${key}` }),
+      },
       body,
       signal,
     }).catch((error: Error) => {
@@ -167,7 +177,7 @@ async function post(
       response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
     if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
     const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
-    await pause(asked > 0 ? Math.min(asked, 60) * 1000 : 500 * 2 ** attempt, undefined, { signal })
+    await (asked > 0 ? pause(Math.min(asked, 60) * 1000, undefined, { signal }) : wait(attempt, signal))
   }
 }
 

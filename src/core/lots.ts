@@ -7,9 +7,17 @@ import { familyOf } from "./lex.ts"
 import type { Tree } from "./tree.ts"
 import { pathsOf } from "./tree.ts"
 
+/** A file, or a stretch of one that is too long for a single reader. */
+export interface Part {
+  path: string
+  from: number
+  lines: number
+  whole: boolean
+}
+
 export interface Lot {
   id: string
-  files: { path: string; lines: number }[]
+  files: Part[]
   lines: number
   /** Branches, size and dependants. Decides who is read first when the budget will not cover everything. */
   risk: number
@@ -30,10 +38,19 @@ export async function cutLots(tree: Tree, scope: string[] = [], size = 900): Pro
   const pending = new Set(paths.filter((path) => inScope(path) && texts.get(path)!.trim() !== ""))
   const lots: Lot[] = []
   const measure = (path: string) => texts.get(path)!.split("\n").length
-  for (const seed of [...pending]) {
-    if (!pending.delete(seed)) continue
-    const files = [{ path: seed, lines: measure(seed) }]
-    let lines = files[0]!.lines
+  const whole = (path: string): Part => ({ path, from: 1, lines: measure(path), whole: true })
+  const riskOf = (files: Part[]) =>
+    Math.round(
+      files.reduce(
+        (sum, f) => sum + branches(stretch(texts.get(f.path)!, f)) + f.lines / 40 + 4 * (dependants.get(f.path) ?? 0),
+        0,
+      ),
+    )
+  const add = (files: Part[], lines: number) => lots.push({ id: "", files, lines, risk: riskOf(files) })
+  /** A lot of its own for a file, with as many of its neighbours as fit. */
+  const gather = (seed: string): void => {
+    let lines = measure(seed)
+    const files = [whole(seed)]
     // Neighbours a file imports come along first, then the rest of its directory.
     const near = [...imports.get(seed)!, ...[...pending].filter((path) => dirname(path) === dirname(seed))]
     for (const path of near) {
@@ -41,16 +58,59 @@ export async function cutLots(tree: Tree, scope: string[] = [], size = 900): Pro
       const length = measure(path)
       if (lines + length > size) continue
       pending.delete(path)
-      files.push({ path, lines: length })
+      files.push(whole(path))
       lines += length
     }
-    const risk = files.reduce(
-      (sum, f) => sum + branches(texts.get(f.path)!) + f.lines / 40 + 4 * (dependants.get(f.path) ?? 0),
-      0,
-    )
-    lots.push({ id: "", files, lines, risk: Math.round(risk) })
+    add(files, lines)
+  }
+  for (const seed of [...pending]) {
+    if (!pending.delete(seed)) continue
+    if (measure(seed) <= size) gather(seed)
+    else
+      for (const { from, lines } of stretches(texts.get(seed)!, size))
+        add([{ path: seed, from, lines, whole: false }], lines)
   }
   return lots.sort((a, b) => b.risk - a.risk).map((lot, i) => ({ ...lot, id: `L${String(i + 1).padStart(2, "0")}` }))
+}
+
+/** The lines of a file that a part covers. */
+export const stretch = (text: string, { from, lines }: Part): string =>
+  text
+    .split("\n")
+    .slice(from - 1, from - 1 + lines)
+    .join("\n")
+
+/** Where a share that starts at `at` had best end: where the code is least indented. */
+function seamAfter(all: string[], at: number, size: number): number {
+  const left = all.length - at
+  if (left <= size) return all.length
+  // Aiming at equal shares keeps the last one from being a stub.
+  const share = Math.ceil(left / Math.ceil(left / size))
+  let best = Number.POSITIVE_INFINITY
+  let end = at + share
+  for (let n = at + Math.ceil(share / 2); n <= at + size; n++) {
+    const line = all[n]!
+    if (!line.trim() || /^\s*([)\]}]|end\b)/.test(line)) continue
+    // A comment belongs to what follows it, so a line after a gap is the better place.
+    const cost = /^\s*/.exec(line)![0].length * 2 + (all[n - 1]!.trim() ? 1 : 0)
+    if (cost > best) continue
+    best = cost
+    end = n
+  }
+  return end
+}
+
+/** Cuts a long file so that as few functions as possible are torn apart. */
+function stretches(text: string, size: number): { from: number; lines: number }[] {
+  const all = text.split("\n")
+  const parts: { from: number; lines: number }[] = []
+  let at = 0
+  while (at < all.length) {
+    const end = seamAfter(all, at, size)
+    parts.push({ from: at + 1, lines: end - at })
+    at = end
+  }
+  return parts
 }
 
 const branches = (text: string) =>

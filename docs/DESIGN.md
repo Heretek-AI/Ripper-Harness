@@ -30,9 +30,9 @@ An instruction competes with the story. So every rule below is something the har
 
 1. **Survey.** `src/core/tree.ts` lists the files and sorts them into source, tests, documents and configuration.
 2. **Words.** `src/core/docs.ts` checks what the documents say against the tree without a model: files that do not exist, scripts nobody declared, links to nowhere.
-3. **Hunt.** `src/core/lots.ts` cuts the code into lots of about 900 lines, riskiest first. Two readers go over each lot alone, one with an eye for input and one for consistency. They do not see each other's work.
+3. **Hunt.** `src/core/lots.ts` cuts the code into lots of about 900 lines, riskiest first. Two readers go over each lot alone, one with an eye for input and one for consistency. They do not see each other's work. They say where the code is wrong, why, and what would cure it.
 4. **Confront.** The comments, tests and documents come back as numbered statements, to be disproved one at a time by a reader who works on blinded code.
-5. **Prove.** `src/core/proof.ts` runs every accusation.
+5. **Prove.** Every accusation goes to a prosecutor of its own, who has not read the lot and has to show it with a repro. `src/core/proof.ts` runs that repro and decides. The first trial with a real model is why this is a separate seat: readers who had to prove what they found stopped reading.
 6. **Judge.** An arbiter sees a location, a command and what it printed. It does not see who accused, or why. It can call the behaviour a defect, deliberate or unreachable. It cannot remove a proven finding, only mark it `disputed`.
 7. **Reckon.** The planted defects are counted, and the verdict follows from the count.
 
@@ -48,7 +48,7 @@ This turns "nothing found" from an opinion into a measurement. It is a rough one
 
 ### Proof
 
-An accusation is thrown out unless all of this holds.
+An accusation is thrown out unless all of this holds. A prosecutor is told what its repro printed and may try again, or drop the charge. One that nobody tried stays open. If nothing else was proven, that makes the audit `blind`; otherwise the verdict says how many are open.
 
 | Step | What it stops |
 |---|---|
@@ -62,7 +62,7 @@ An accusation is thrown out unless all of this holds.
 
 Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew, and everywhere else only the spacing changes. A repro that searches the text and ignores spaces could still get through, in JavaScript and TypeScript too if the code it looks for comes out as it was.
 
-Two accusations are the same defect when curing one also satisfies the repro of the other.
+Two accusations are the same defect when the cure of the earlier one also satisfies the repro of the later one. The other way round proves nothing, because the later cure may mend more. So every accusation gets a trial first, unless its cure is the same change.
 
 ### Memory
 
@@ -91,8 +91,8 @@ A command can leave things behind in its copy, and Ripper reads that copy from o
 
 ## Limits
 
-- **No real model has been measured on it.** Everything here is tested with scripted models. The next honest step is a paired trial: the same model, on the same code with known defects, once with the story and once without.
-- **The accuser defines what is wrong.** A repro and a cure show that behaviour changes. Whether the first behaviour was a mistake is judged by a model, and then by you.
+- **One trial, one model, one file.** [It](https://github.com/Heretek-AI/Ripper-Harness/blob/main/trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects, where a prompt that could read the story found about 10. So taking the story away has a price: a missing check only looks missing to somebody who knows what was promised. Neither reader is told to ask who may call something.
+- **The accusing side defines what is wrong.** A repro and a cure show that behaviour changes. Whether the first behaviour was a mistake is judged by a model, and then by you.
 - **Planted defects are a stand-in** for real ones, both for grading readers and for weighing tests.
 - **Some defects cannot be shown by a command** here: anything that needs a network, a database, a browser or real time. They are dismissed as unproven, which does not make them false. The reason is kept in the report.
 - **Languages.** Comments are found by a lexer, not a parser, in JavaScript and TypeScript, Python, Go, Rust, C, C++, C#, Java, Kotlin, Swift, Scala, PHP, Dart, Zig, Ruby, Perl, Elixir, shell, SQL, Lua, CSS, HTML, Vue and Svelte. A file in another language is not read at all. Finding which code a test covers works for JavaScript, TypeScript, Python and Go.

@@ -2,6 +2,7 @@
 
 import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
+import type { Part } from "../core/lots.ts"
 import type { Weighed } from "../core/weigh.ts"
 import type { Event, Finding, Gate, Reckoning, Stage, Statement, Tested } from "../flow/events.ts"
 
@@ -33,7 +34,7 @@ export interface SeatRow {
 
 /** The code under audit, one long plate of rust. Reading a line scrapes it bare. */
 export interface Plate {
-  files: { path: string; lines: number; start: number }[]
+  files: (Part & { start: number })[]
   total: number
   /** When each line was last read, or 0. */
   readAt: Float64Array
@@ -128,11 +129,11 @@ export function absorb(state: State, event: Event, now: number): void {
       return
     }
     case "read": {
-      const file = state.plate?.files.find((f) => f.path === event.path)
       // Staggered, so the scraper is seen moving along the plate.
-      if (file)
-        for (let n = event.from; n <= Math.min(event.to, file.lines); n++)
-          state.plate!.readAt[file.start + n - 1] = now + (n - event.from) * 12
+      for (const { path, from, lines, start } of state.plate?.files ?? [])
+        if (path === event.path)
+          for (let n = Math.max(event.from, from); n <= Math.min(event.to, from + lines - 1); n++)
+            state.plate!.readAt[start + n - from] = now + (n - event.from) * 12
       return
     }
     case "salt":

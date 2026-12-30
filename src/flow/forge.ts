@@ -8,7 +8,7 @@ import { dirname, join } from "node:path"
 import { Bench, inBatches, type Receipt } from "../core/bench.ts"
 import { ignored } from "../core/docs.ts"
 import { blurred, fire, type Probe, shown, strayFile } from "../core/probe.ts"
-import { type Accusation, applyCure } from "../core/proof.ts"
+import { applyCure, type Charge } from "../core/proof.ts"
 import { stateDir } from "../core/seal.ts"
 import { kindOf, pathsOf, sha, survey, type Tree } from "../core/tree.ts"
 import { passCount, rigged, testCommand, testFiles, weighTests, witnesses } from "../core/weigh.ts"
@@ -49,6 +49,7 @@ const COUNTED = "every test says how many passed"
 /** Repairs one proven defect. Its repro is the check. */
 export async function fix(ctx: RunContext, finding: Finding): Promise<Forged> {
   const { accusation: a } = finding
+  if (!a.repro) throw new Error(`${finding.id} was never proven, so nothing could tell whether it is fixed.`)
   const { bug, fixed, ...probe } = a.repro
   return forge(
     ctx,
@@ -138,7 +139,7 @@ async function examine(ctx: RunContext, task: string): Promise<Check[]> {
 
 const voice = ({ budget, signal, emit }: RunContext) => ({ budget, signal, emit })
 
-async function forge(ctx: RunContext, brief: string, checks: Check[], accusation?: Accusation): Promise<Forged> {
+async function forge(ctx: RunContext, brief: string, checks: Check[], accusation?: Charge): Promise<Forged> {
   const { emit } = ctx
   const tree = await survey(ctx.root)
   const paths = tree.files.map((f) => f.path)
@@ -268,7 +269,7 @@ async function judge(
   tree: Tree,
   changes: Changes,
   checks: Check[],
-  accusation?: Accusation,
+  accusation?: Charge,
 ): Promise<Gate[]> {
   const gates: Gate[] = []
   const gate = (name: string, passed: boolean, note: string) => gates.push({ name, passed, note })

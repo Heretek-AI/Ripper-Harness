@@ -17,7 +17,8 @@ import { compile, sameProgram } from "./program.ts"
 import type { Sealed } from "./seal.ts"
 import { veil } from "./veil.ts"
 
-export interface Accusation {
+/** What a reader says is wrong. Somebody else has to show it. */
+export interface Charge {
   title: string
   file: string
   lines: [number, number]
@@ -25,10 +26,16 @@ export interface Accusation {
   excerpt: string
   /** How it fails and who gets hurt. */
   why: string
-  repro: Probe & { bug: string; fixed: string }
   /** Replacement for lines start..end of the accused file. */
   cure: { start: number; end: number; text: string }
+  /** Missing until a prosecutor has written one that holds. */
+  repro?: Repro
 }
+
+/** Prints `bug` on the code as it is, and `fixed` once the cure is applied. */
+export type Repro = Probe & { bug: string; fixed: string }
+
+export type Accusation = Charge & { repro: Repro }
 
 export type Ruling = "proven" | "misquoted" | "inadmissible" | "no-signal" | "flaky" | "not-causal" | "reads-text"
 
@@ -43,12 +50,12 @@ export type Raise = (rewrite?: (path: string, text: string) => string) => Promis
 
 const squash = (text: string) => text.replace(/\s+/g, "")
 
-/** Why this accusation cannot be heard at all, or undefined. `original` is the accused file as it is on disk. */
+/** Why this charge cannot be heard at all, or undefined. `original` is the accused file as it is on disk. */
 export function objection(
-  accusation: Accusation,
+  charge: Charge,
   original: string | undefined,
 ): { ruling: Ruling; reason: string } | undefined {
-  const { file, lines, excerpt, repro, cure } = accusation
+  const { file, lines, excerpt, cure } = charge
   const misquoted = (reason: string) => ({ ruling: "misquoted" as const, reason })
   const inadmissible = (reason: string) => ({ ruling: "inadmissible" as const, reason })
   if (original === undefined) return misquoted(`${file} does not exist.`)
@@ -58,32 +65,38 @@ export function objection(
   if (lines[1] - lines[0] > 60) return misquoted("Cite 60 lines or fewer. Point at the defect, not the file.")
   const cited = squash(all.slice(lines[0] - 1, lines[1]).join("\n"))
   if (squash(excerpt).length < 8 || !cited.includes(squash(excerpt)))
-    return misquoted(`The excerpt is not in ${file}:${lines.join("-")}. Copy the code exactly.`)
-  const badProbe = strayFile(repro) ?? blurred(repro.bug, repro.fixed)
-  if (badProbe) return inadmissible(badProbe)
+    return misquoted(
+      `The excerpt is not in ${file}:${lines.join("-")}. Copy the code exactly. Those lines are:\n${all.slice(lines[0] - 1, lines[1]).join("\n")}`,
+    )
   if (cure.start < 1 || cure.end < cure.start || cure.end > all.length)
     return inadmissible(`The cure must replace a range of lines inside ${file}.`)
   if (cure.end < lines[0] - 40 || cure.start > lines[1] + 40)
     return inadmissible("The cure must touch the accused code, not something far from it.")
-  if (cure.text.includes(repro.fixed))
-    return inadmissible("The cure contains the words the repro looks for. The repro must judge behaviour.")
-  if (twinOf(file, original, reach(accusation)) === undefined)
+  if (twinOf(file, original, reach(charge)) === undefined)
     return inadmissible(
       "There is no other way to write these lines, so a repro that only searches the text could not be told from one that runs the code. Accuse and cure a longer stretch.",
     )
   return undefined
 }
 
-/** Every line the accusation points at or replaces. */
-const reach = ({ lines, cure }: Accusation): [number, number] => [
+/** Every line the charge points at or replaces. */
+const reach = ({ lines, cure }: Charge): [number, number] => [
   Math.min(lines[0], cure.start),
   Math.max(lines[1], cure.end),
 ]
 
 export async function prove(accusation: Accusation, original: string | undefined, raise: Raise): Promise<Verdict> {
+  const { file, repro, cure } = accusation
   const refused = objection(accusation, original)
   if (refused) return { ...refused, receipts: [] }
-  const { file, repro } = accusation
+  const stray = strayFile(repro) ?? blurred(repro.bug, repro.fixed)
+  if (stray) return { ruling: "inadmissible", reason: stray, receipts: [] }
+  if (cure.text.includes(repro.fixed))
+    return {
+      ruling: "inadmissible",
+      reason: "The cure contains the words the repro looks for. The repro must judge behaviour.",
+      receipts: [],
+    }
   const receipts: Sealed<Receipt>[] = []
   const trial = async (rewrite?: (text: string) => string): Promise<Echo> => {
     const echo = await fire(repro, () => raise(rewrite && ((path, text) => (path === file ? rewrite(text) : text))))
@@ -98,7 +111,7 @@ export async function prove(accusation: Accusation, original: string | undefined
   if (!first.said(repro.bug))
     return ruled("no-signal", `The untouched code never printed "${repro.bug}" (${ending(first)}).`)
 
-  const cured = await trial((text) => applyCure(text, accusation.cure))
+  const cured = await trial((text) => applyCure(text, cure))
   if (cured.said(repro.bug))
     return ruled(
       "not-causal",
@@ -118,7 +131,7 @@ export async function prove(accusation: Accusation, original: string | undefined
     )
 
   const same = await steady(first, async () => {
-    const [raw, mended] = [await trial(), await trial((text) => applyCure(text, accusation.cure))]
+    const [raw, mended] = [await trial(), await trial((text) => applyCure(text, cure))]
     return raw.said(repro.bug) && !raw.said(repro.fixed) && mended.said(repro.fixed) && !mended.said(repro.bug)
   })
   if (!same) return ruled("flaky", "The same repro gave different answers on the same code when it was asked again.")

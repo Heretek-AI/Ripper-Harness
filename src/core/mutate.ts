@@ -3,7 +3,7 @@
 // One engine, three jobs: seed the auditors' tree so a "looks clean" can be
 // graded, find out whether a test can fail at all, and find out whether a
 // memory's probe can.
-import { CODE, familyOf, lex } from "./lex.ts"
+import { CODE, type Family, familyOf, lex } from "./lex.ts"
 import { compile } from "./program.ts"
 import { lineAt } from "./veil.ts"
 
@@ -60,16 +60,17 @@ const OPERATORS: Operator[] = [
   { match: /^[ \t]+[a-z_$][\w$.]*\([^\n;]*\);?$/gm, to: "", subtle: true, leavesHole: true },
 ]
 
-/** Up to `limit` defects that still parse and really change the program, in an order fixed by `seed`. */
-export function defectsIn(path: string, text: string, limit: number, seed: string, subtleOnly = false): Defect[] {
-  const family = familyOf(path)
-  if (!family || family === "markup" || family === "css") return []
-  const { zones } = lex(text, family)
-  const original = family === "js" ? compile(path, text) : undefined
-  if (family === "js" && original === undefined) return []
-  const lines = text.split("\n")
+interface Site {
+  match: RegExpExecArray
+  to: string
+  /** The whole statement goes. */
+  whole: boolean
+}
+
+/** Every place where an operator could change something. */
+function sitesIn(text: string, family: Family, subtleOnly: boolean): Site[] {
   const compiled = family === "c" || family === "nested"
-  const sites = OPERATORS.filter(
+  return OPERATORS.filter(
     (o) => (!o.python || family === "python") && (!subtleOnly || o.subtle) && !(o.leavesHole && compiled),
   ).flatMap((o) =>
     [...text.matchAll(o.match)].map((match) => ({
@@ -79,23 +80,47 @@ export function defectsIn(path: string, text: string, limit: number, seed: strin
       whole: o.leavesHole === true,
     })),
   )
-  const found: Defect[] = []
-  for (const { match, to, whole } of shuffled(sites, `${seed}:${path}`)) {
-    if (found.length >= limit) break
+}
+
+/** Up to `limit` defects that still parse and really change the program, in an order fixed by `seed`. */
+export function defectsIn(
+  path: string,
+  text: string,
+  limit: number,
+  seed: string,
+  subtleOnly = false,
+  /** Only in these lines, first and last. */
+  within: [number, number] = [1, Number.POSITIVE_INFINITY],
+): Defect[] {
+  const family = familyOf(path)
+  if (!family || family === "markup" || family === "css") return []
+  const { zones } = lex(text, family)
+  const original = family === "js" ? compile(path, text) : undefined
+  if (family === "js" && original === undefined) return []
+  const lines = text.split("\n")
+  /** The defect at one place, unless it lies elsewhere, breaks the file or changes nothing. */
+  const plantAt = ({ match, to, whole }: Site): Defect | undefined => {
     const start = match.index
     const end = start + match[0].length
-    if (zones[start] !== CODE || zones[end - 1] !== CODE) continue
-    if (whole && family === "python" && continued(text, zones, start)) continue
+    if (zones[start] !== CODE || zones[end - 1] !== CODE) return undefined
+    if (whole && family === "python" && continued(text, zones, start)) return undefined
     const line = lineAt(text, start + match[0].length - match[0].trimStart().length)
+    if (line < within[0] || line > within[1]) return undefined
     const before = lines[line - 1]!.trim()
-    if (/^(import|export \* |package |use |from |type |interface )/.test(before)) continue
+    if (/^(import|export \* |package |use |from |type |interface )/.test(before)) return undefined
     const mutated = text.slice(0, start) + to + text.slice(end)
     if (family === "js") {
       const program = compile(path, mutated)
-      if (program === undefined || program === original) continue
+      if (program === undefined || program === original) return undefined
     }
     const after = mutated.split("\n")[line - 1]!.trim()
-    found.push({ file: path, line, change: `${before}  =>  ${after || "(removed)"}`, text: mutated })
+    return { file: path, line, change: `${before}  =>  ${after || "(removed)"}`, text: mutated }
+  }
+  const found: Defect[] = []
+  for (const site of shuffled(sitesIn(text, family, subtleOnly), `${seed}:${path}`)) {
+    if (found.length >= limit) break
+    const defect = plantAt(site)
+    if (defect) found.push(defect)
   }
   return found
 }

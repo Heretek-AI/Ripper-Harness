@@ -1,12 +1,16 @@
 // The tools seats share. All of them act on a bench, so nothing here can touch
 // the real repository, and nothing the bench lacks can be read through them.
 import type { Bench } from "../core/bench.ts"
+import type { Part } from "../core/lots.ts"
 import type { Probe } from "../core/probe.ts"
-import type { Accusation } from "../core/proof.ts"
+import type { Charge, Repro } from "../core/proof.ts"
 import { grep } from "./grep.ts"
 import { integer, type SeatTool, text } from "./run.ts"
 
 const LOOK_LINES = 500
+/** A longer line is most often data, so it is only shown whole when it is asked for alone. */
+const LINE_CHARS = 2_000
+const LONE_LINE_CHARS = 100_000
 const RUN_CHARS = 12_000
 const HITS = 80
 
@@ -14,15 +18,18 @@ const HITS = 80
 export class Eyes {
   private readonly seen = new Map<string, Set<number>>()
   constructor(private readonly onSee: (path: string, from: number, to: number) => void) {}
-  see(path: string, from: number, to: number): void {
+  see(path: string, from: number, to: number, whole: (line: number) => boolean): void {
     this.onSee(path, from, to)
     const lines = this.seen.get(path) ?? new Set()
-    for (let n = from; n <= to; n++) lines.add(n)
+    for (let n = from; n <= to; n++) if (whole(n)) lines.add(n)
     this.seen.set(path, lines)
   }
-  /** Files of which more than a tenth was never displayed. */
-  unread(files: { path: string; lines: number }[]): string[] {
-    return files.filter((f) => (this.seen.get(f.path)?.size ?? 0) < f.lines * 0.9).map((f) => f.path)
+  /** Parts of which more than a tenth was never displayed. */
+  unread(parts: Part[]): Part[] {
+    return parts.filter(({ path, from, lines }) => {
+      const seen = [...(this.seen.get(path) ?? [])].filter((n) => n >= from && n < from + lines)
+      return seen.length < lines * 0.9
+    })
   }
 }
 
@@ -45,8 +52,11 @@ export function look(bench: Bench, eyes?: Eyes): SeatTool {
       const lines = (await bench.read(path)).split("\n")
       const from = Math.max(1, integer(input, "from", 1))
       const to = Math.min(lines.length, integer(input, "to", lines.length), from + LOOK_LINES - 1)
-      eyes?.see(path, from, to)
-      const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${line.trimEnd()}`)
+      const [most, hint] = from === to ? [LONE_LINE_CHARS, ""] : [LINE_CHARS, "; look at this line alone to read on"]
+      eyes?.see(path, from, to, (n) => lines[n - 1]!.trimEnd().length <= most)
+      const clip = (line: string) =>
+        line.length > most ? `${line.slice(0, most)} (${line.length - most} more characters${hint})` : line
+      const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${clip(line.trimEnd())}`)
       return `${body.join("\n")}${to < lines.length ? `\n(${lines.length - to} more lines)` : ""}`
     },
   }
@@ -143,15 +153,22 @@ export function readProbe(input: Record<string, unknown>): Probe {
 
 const range = { type: "array", items: { type: "integer" }, minItems: 2, maxItems: 2 }
 
-export function accuse(onAccuse: (accusation: Accusation) => Promise<{ content: string; failed?: boolean }>): SeatTool {
+const CURE_SCHEMA = {
+  type: "object",
+  properties: { start: { type: "integer" }, end: { type: "integer" }, text: { type: "string" } },
+  required: ["start", "end", "text"],
+}
+
+const readCure = (value: unknown): Charge["cure"] => {
+  const cure = object(value, "cure")
+  return { start: integer(cure, "start"), end: integer(cure, "end"), text: text(cure, "text") }
+}
+
+export function accuse(onAccuse: (charge: Charge) => Promise<{ content: string; failed?: boolean }>): SeatTool {
   return {
     name: "accuse",
-    description: [
-      "Charge the code with one defect. The harness will try to prove it; your word is not counted.",
-      "`repro.command` runs from the repository root. On the code as it is, it must print `repro.bug`.",
-      "With `cure` applied to the accused file, the same command must print `repro.fixed` instead.",
-      "The repro has to import or execute the code. One that searches the source text is thrown out.",
-    ].join(" "),
+    description:
+      "Charge the code with one defect. You do not have to prove it: somebody else will be asked to show it by running the code, with your cure and without.",
     schema: {
       type: "object",
       properties: {
@@ -160,44 +177,63 @@ export function accuse(onAccuse: (accusation: Accusation) => Promise<{ content: 
         lines: { ...range, description: "[first, last] of the faulty lines." },
         excerpt: { type: "string", description: "Those lines, copied exactly." },
         why: { type: "string", description: "What input or state triggers it, what happens, what should happen." },
-        repro: {
-          type: "object",
-          properties: {
-            ...PROBE_SCHEMA,
-            bug: { type: "string", description: "Printed when the defect is present, such as RESULT=wrong." },
-            fixed: { type: "string", description: "Printed when it is not, such as RESULT=right." },
-          },
-          required: ["files", "command", "bug", "fixed"],
-        },
         cure: {
-          type: "object",
-          properties: { start: { type: "integer" }, end: { type: "integer" }, text: { type: "string" } },
-          required: ["start", "end", "text"],
+          ...CURE_SCHEMA,
           description: "The smallest correct replacement for lines start..end of the accused file.",
         },
       },
-      required: ["title", "file", "lines", "excerpt", "why", "repro", "cure"],
+      required: ["title", "file", "lines", "excerpt", "why", "cure"],
     },
     brief: (i) => `${i.file} ${i.title}`,
-    run: async (input) => onAccuse(readAccusation(input)),
+    run: async (input) => onAccuse(readCharge(input)),
   }
 }
 
-export function readAccusation(input: Record<string, unknown>): Accusation {
+export function readCharge(input: Record<string, unknown>): Charge {
   const lines = input.lines
   if (!Array.isArray(lines) || lines.length !== 2) throw new Error("`lines` must be [first, last].")
-  const repro = object(input.repro, "repro")
-  const cure = object(input.cure, "cure")
   return {
     title: text(input, "title"),
     file: text(input, "file").replace(/^\.\//, ""),
     lines: [Number(lines[0]), Number(lines[1])],
     excerpt: text(input, "excerpt"),
     why: text(input, "why"),
-    repro: { ...readProbe(repro), bug: text(repro, "bug"), fixed: text(repro, "fixed") },
-    cure: { start: integer(cure, "start"), end: integer(cure, "end"), text: text(cure, "text") },
+    cure: readCure(input.cure),
   }
 }
+
+export function prove(
+  onProve: (repro: Repro, cure?: Charge["cure"]) => Promise<{ content: string; ends?: boolean; failed?: boolean }>,
+): SeatTool {
+  return {
+    name: "prove",
+    description: [
+      "Have the harness try the charge. `command` runs from the repository root.",
+      "On the code as it is, it must print `bug`. With the cure applied, the same command must print `fixed` instead.",
+      "It has to import or execute the code. One that searches the source text is thrown out.",
+      "You are told what it printed, and may try again.",
+    ].join(" "),
+    schema: {
+      type: "object",
+      properties: {
+        ...PROBE_SCHEMA,
+        bug: { type: "string", description: "Printed when the defect is present, such as RESULT=wrong." },
+        fixed: { type: "string", description: "Printed when it is not, such as RESULT=right." },
+        cure: { ...CURE_SCHEMA, description: "Only if the cure in your brief is itself wrong: a better one." },
+      },
+      required: ["files", "command", "bug", "fixed"],
+    },
+    brief: (i) => String(i.command).split("\n")[0]!.slice(0, 120),
+    run: async (input) =>
+      onProve(readRepro(input), input.cure === undefined || input.cure === null ? undefined : readCure(input.cure)),
+  }
+}
+
+export const readRepro = (input: Record<string, unknown>): Repro => ({
+  ...readProbe(input),
+  bug: text(input, "bug"),
+  fixed: text(input, "fixed"),
+})
 
 export function rest(description: string, onRest: (summary: string) => string | undefined): SeatTool {
   return {
