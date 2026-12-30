@@ -15,7 +15,7 @@ import { intact, seal } from "../core/seal.ts"
 import { pathsOf, sha, survey, type Tree } from "../core/tree.ts"
 import { type Testimony, veil } from "../core/veil.ts"
 import { ARBITER, CONFRONTER, LENSES } from "../seats/prompts.ts"
-import { runSeat, type SeatEnd, type SeatTool, text } from "../seats/run.ts"
+import { integer, runSeat, type SeatEnd, type SeatTool, text } from "../seats/run.ts"
 import { accuse, Eyes, list, look, rest, run, search } from "../seats/tools.ts"
 import { blindBench, decrees, ground, type RunContext } from "./context.ts"
 import type { Emit, Finding, Reckoning } from "./events.ts"
@@ -193,7 +193,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
           search(bench, code),
           list(code),
           run(bench),
-          refute(statements, lies, emit),
+          settle(statements, lies, emit),
           accuse(hear(seat, [])),
           rest("Close your case when you have checked every statement.", () => undefined),
         ],
@@ -289,30 +289,38 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
   })
 }
 
-function refute(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
+/** Readers use the only button they are given, also for what they agree with. So agreeing is one. */
+function settle(statements: Testimony[], lies: Lie[], emit: Emit): SeatTool {
   return {
-    name: "refute",
-    description: "Record that a statement is wrong and the code is right.",
+    name: "settle",
+    description:
+      "Record what you found out about a statement. `holds`: the code does this. `wrong`: the code does something else, and the code is right. `open`: this code does not say, or the statement is cut short or too vague to be wrong.",
     schema: {
       type: "object",
       properties: {
         number: { type: "integer" },
-        shows: { type: "string", description: "What the code does instead, with file:line." },
+        ruling: { type: "string", enum: ["holds", "wrong", "open"] },
+        shows: { type: "string", description: "For `wrong`: what the code does instead, with file:line." },
       },
-      required: ["number", "shows"],
+      required: ["number", "ruling"],
     },
-    brief: (i) => `#${i.number} ${i.shows}`,
+    brief: (i) => `#${i.number} ${i.ruling} ${i.shows ?? ""}`,
     async run(input) {
-      const statement = statements[Number(input.number) - 1]
+      const statement = statements[integer(input, "number") - 1]
       if (!statement) return { content: `There is no statement ${input.number}.`, failed: true }
-      lies.push({
-        doc: statement.file,
-        line: statement.line,
-        says: statement.text,
-        shows: text(input, "shows"),
-        check: "comment",
-      })
-      emit({ type: "lies", lies: lies.slice(-1) })
+      const ruling = text(input, "ruling")
+      if (!["holds", "wrong", "open"].includes(ruling))
+        return { content: "`ruling` is `holds`, `wrong` or `open`.", failed: true }
+      if (ruling === "wrong") {
+        lies.push({
+          doc: statement.file,
+          line: statement.line,
+          says: statement.text,
+          shows: text(input, "shows"),
+          check: "comment",
+        })
+        emit({ type: "lies", lies: lies.slice(-1) })
+      }
       return "Recorded."
     },
   }

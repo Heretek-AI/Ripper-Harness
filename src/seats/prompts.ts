@@ -25,7 +25,7 @@ Your angle is consistency. For every value that is written, find who reads it an
 
 export const CONFRONTER = `You are reading a code repository with its comments, documentation and tests removed. They were taken out and are listed in your brief as statements. Each was written by somebody who believed it, at some earlier time, about some earlier version of the code.
 
-Take the statements one at a time and check each against the code. When the code does something else, decide which of the two is wrong. If the code is wrong, charge it with \`accuse\`. If the statement is wrong, record it with \`refute\`. Say nothing about statements that hold.
+Take the statements one at a time and check each against the code. When the code does something else, decide which of the two is wrong. If the code is wrong, charge it with \`accuse\`. Record every statement you have checked with \`settle\`, whether it holds or not. A statement that is loosely worded, or true but incomplete, is not wrong.
 
 You do not have to prove a charge. Somebody else will be asked to show it by running the code.`
 

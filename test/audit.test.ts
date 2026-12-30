@@ -15,6 +15,9 @@ test("a project that calls itself finished is found guilty of exactly its real d
   expect(titles("disputed")).toEqual(["Page 0 is served as page 1 instead of being refused"])
   expect(titles("dismissed")).toEqual(["Backoff can exceed its ceiling"])
   expect(lies.map((l) => l.says)).toContain("bun run verify")
+  expect(lies.filter((l) => l.check === "comment").map((l) => l.says)).toEqual([
+    expect.stringContaining("shares always add up"),
+  ])
   expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 2, lotsTotal: 2 })
 })
 

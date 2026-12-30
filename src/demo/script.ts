@@ -142,14 +142,17 @@ const confronter: Script = function* (brief) {
     yield {
       calls: [
         {
-          name: "refute",
+          name: "settle",
           input: {
             number: Number(adds[1]),
+            ruling: "wrong",
             shows: "src/toll.ts:5 gives everyone the rounded-down share and drops the remainder.",
           },
         },
       ],
     }
+  const other = [...brief.matchAll(/^(\d+)\. /gm)].find((m) => m[1] !== adds?.[1])
+  if (other) yield { calls: [{ name: "settle", input: { number: Number(other[1]), ruling: "holds" } }] }
   yield { calls: [{ name: "rest", input: { summary: "Checked every statement." } }] }
 }
 
