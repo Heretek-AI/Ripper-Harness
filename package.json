@@ -1,0 +1,22 @@
+{
+  "name": "@heretek-ai/ripper",
+  "version": "0.1.0",
+  "description": "An adversarial coding harness. It trusts no document, no test and no previous agent; it only believes commands it ran itself.",
+  "license": "MIT",
+  "type": "module",
+  "repository": { "type": "git", "url": "git+https://github.com/Heretek-AI/Ripper-Harness.git" },
+  "bin": { "ripper": "src/cli.ts" },
+  "files": ["src", "docs", "README.md", "LICENSE"],
+  "engines": { "bun": ">=1.3.0" },
+  "scripts": {
+    "start": "bun src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check biome.json src test scripts",
+    "test": "bun test test",
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "build": "bun build src/cli.ts --compile --minify --outfile dist/ripper",
+    "shots": "bun scripts/shots.ts"
+  },
+  "dependencies": { "@anthropic-ai/sdk": "1.25.0" },
+  "devDependencies": { "@biomejs/biome": "2.5.15", "@types/bun": "1.5.0", "typescript": "7.1.2" }
+}
