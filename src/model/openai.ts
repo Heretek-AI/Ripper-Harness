@@ -39,6 +39,7 @@ interface Chunk {
 }
 
 const RETRIES = 4
+const wait = (attempt: number, signal: AbortSignal) => pause(500 * 2 ** attempt, undefined, { signal })
 
 export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
   return {
@@ -57,7 +58,9 @@ export function openaiModel(id: string, name: string, url: string, key: string |
         } catch (error) {
           if (signal.aborted) throw error
           const failure = error instanceof ModelError ? error : new ModelError(id, (error as Error).message, true)
-          if (!failure.transient || attempt >= 3) throw failure
+          if (!failure.transient || attempt > RETRIES) throw failure
+          // Routers report an overload inside a stream that began well. Asking again at once only adds to it.
+          await wait(attempt, signal)
           return next(attempt + 1)
         }
       }
@@ -167,7 +170,7 @@ async function post(
       response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
     if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
     const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
-    await pause(asked > 0 ? Math.min(asked, 60) * 1000 : 500 * 2 ** attempt, undefined, { signal })
+    await (asked > 0 ? pause(Math.min(asked, 60) * 1000, undefined, { signal }) : wait(attempt, signal))
   }
 }
 

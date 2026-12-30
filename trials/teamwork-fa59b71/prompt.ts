@@ -28,7 +28,7 @@ interface Issue {
 }
 
 const [clone, promptFile, out] = process.argv.slice(2) as [string, string, string]
-const TURNS = 80
+const TURNS = 60
 const TEAMS = ["01", "02", "03", "04", "05", "06", "07", "11", "12", "13", "14", "15"]
 const ROLES = ["Agent 2 (Static / Source Analyst)", "Agent 4 (Dynamic / Runtime Attacker)"]
 
