@@ -11,7 +11,7 @@ const PRICES: Record<string, [number, number, number]> = {
 }
 const price = PRICES[model.split("/").pop()!]
 if (!price) throw new Error(`no price for ${model}`)
-const OVERLOADED = [429, 500, 502, 503, 504, 529]
+const OVERLOADED = new Set([429, 500, 502, 503, 504, 529])
 
 mkdirSync(dir, { recursive: true })
 if (existsSync(socket)) unlinkSync(socket)
@@ -67,7 +67,7 @@ async function pass(body: Body, session: string, signal: AbortSignal): Promise<R
         signal,
         timeout: false,
       } as RequestInit)
-      if (!OVERLOADED.includes(answer.status) || tries >= 6) return answer
+      if (!OVERLOADED.has(answer.status) || tries >= 6) return answer
       await answer.text()
     } catch (error) {
       if (tries >= 5 || signal.aborted) throw error
