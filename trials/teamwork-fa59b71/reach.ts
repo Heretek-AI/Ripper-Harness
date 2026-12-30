@@ -67,8 +67,11 @@ const [clone, flag, out] = process.argv.slice(2) as [string, string?, string?]
 const { root } = await checkout(clone, BROKEN)
 const tree = await survey(root)
 const scope = pathsOf(tree, "source")
+/** Clerks that the model left alone. Their share is filled with the strictest sentences, and those say nothing about the clerk. */
+const lost: string[] = []
 const settings = { ...(await loadSettings(root)), salt: 0 }
 const budget = new Budget(settings.tokens, settings.prices, settings.spend)
+const log = plainLog((line) => process.stderr.write(`${line}\n`), false, true)
 const ctx: RunContext = {
   root,
   settings,
@@ -76,12 +79,19 @@ const ctx: RunContext = {
   model: (seat) => modelFor(settings, seat),
   jail: undefined,
   signal: new AbortController().signal,
-  emit: plainLog((line) => process.stderr.write(`${line}\n`), false, true),
+  emit: (event) => {
+    if (event.type === "seat" && event.state === "failed") lost.push(`${event.seat}: ${event.note}`)
+    log(event)
+  },
 }
 
 const heard = heardOf(await promisesOf(tree), scope)
 const { errands } = flag === "--clerk" ? await oathErrands(ctx, tree, scope, settings.promises) : { errands: [] }
 const sentences = flag === "--clerk" ? errands.flatMap((errand) => errand.duties) : heard
+if (lost.length > 0) {
+  console.error(`Nothing was measured. ${lost.join("\n")}`)
+  process.exit(1)
+}
 const doors = (await doorErrands(ctx, tree, scope, settings.doors)).errands
 const oddly = new Set(
   doors.flatMap(({ brief, duties }) =>
