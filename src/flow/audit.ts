@@ -281,7 +281,7 @@ async function arbitrate(ctx: RunContext, tree: Tree, findings: Finding[]): Prom
         budget: ctx.budget,
         signal: ctx.signal,
         emit: ctx.emit,
-        maxTurns: 16,
+        maxTurns: 30,
       })
     } finally {
       await bench.dispose()

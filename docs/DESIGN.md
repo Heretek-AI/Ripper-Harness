@@ -91,7 +91,7 @@ A command can leave things behind in its copy, and Ripper reads that copy from o
 
 ## Limits
 
-- **No real model has been measured on it.** Everything here is tested with scripted models. The next honest step is a paired trial: the same model, on the same code with known defects, once with the story and once without.
+- **One trial, one model, one file.** [It](../trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects, where a prompt that could read the story found about 10. So taking the story away has a price: a missing check only looks missing to somebody who knows what was promised. Neither reader is told to ask who may call something.
 - **The accusing side defines what is wrong.** A repro and a cure show that behaviour changes. Whether the first behaviour was a mistake is judged by a model, and then by you.
 - **Planted defects are a stand-in** for real ones, both for grading readers and for weighing tests.
 - **Some defects cannot be shown by a command** here: anything that needs a network, a database, a browser or real time. They are dismissed as unproven, which does not make them false. The reason is kept in the report.
