@@ -55,6 +55,8 @@ test("chat completions: broken-up calls are joined, reasoning goes back, and hal
     "data: [DONE]\n\n",
   ].join("")
   const { url, asked } = provider([
+    // A proxy says this while the API behind it is down.
+    () => new Response("", { status: 403, headers: { "retry-after": "0.01" } }),
     () => new Response("slow down", { status: 429, headers: { "retry-after": "0.01" } }),
     stream(`${chunk({ content: "Rea" })}data: {"error":{"message":"upstream died"}}\n\n`),
     stream(whole),
@@ -72,7 +74,7 @@ test("chat completions: broken-up calls are joined, reasoning goes back, and hal
     ],
     "4 turns left.",
   )
-  expect(asked[3]!.body.messages.slice(2)).toEqual([
+  expect(asked[4]!.body.messages.slice(2)).toEqual([
     expect.objectContaining({ role: "assistant", reasoning_content: "hm " }),
     { role: "tool", tool_call_id: "a", content: "1\tcode" },
     { role: "tool", tool_call_id: "b", content: "ERROR: no" },

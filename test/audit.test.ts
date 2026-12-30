@@ -4,6 +4,7 @@ import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, planted, showing } from "../src/demo/script.ts"
 import { audit } from "../src/flow/audit.ts"
 import type { Script } from "../src/model/scripted.ts"
+import { ModelError } from "../src/model/types.ts"
 import { stand } from "./reliquary.ts"
 
 test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
@@ -64,6 +65,54 @@ test("silence is worthless from readers who missed what was planted, and refused
   const { reckoning } = await audit(s)
   expect(refusals[0]).toContain("You have not read: ")
   expect(reckoning).toMatchObject({ verdict: "blind", caught: 0, lotsRead: 0 })
+  // In a small file only one of the two can be tested, and the other must not vouch for both.
+  const dull: Script = function* () {
+    yield { calls: [{ name: "look", input: { path: "src/tiny.ts" } }] }
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using t = await stand({ hunter: dull, confronter: idle, oathbreaker: idle, gatekeeper: idle })
+  await t.write(
+    "src/tiny.ts",
+    "export function open(age: number) {\n  if (age < 0) throw new Error()\n  return age\n}\n",
+  )
+  const tiny = await audit(t, { scope: ["src/tiny.ts"] })
+  expect(tiny.salt.length).toBeGreaterThan(0)
+  expect(tiny.reckoning.lotsRead).toBe(0)
+})
+
+test("the limit on promises is shared fairly, and what it leaves out is counted", async () => {
+  const idle: Script = function* () {
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  let offered = 0
+  const greedy: Script = function* (brief) {
+    const numbers = [...brief.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]))
+    offered += numbers.length
+    yield { calls: [{ name: "file", input: { groups: [{ about: "all", gravity: "high", numbers }] } }] }
+  }
+  await using s = await stand({ hunter: idle, confronter: idle, oathbreaker: idle, gatekeeper: idle, clerk: greedy })
+  const names = Array.from({ length: 60 }, (_, i) => `test("toll ${i} is never charged twice", () => {})`)
+  await s.write("test/many.test.ts", ['import "../src/toll.ts"', ...names].join("\n"))
+  s.settings.promises = 8
+  const { reckoning, duties } = await audit(s)
+  expect(reckoning.promises).toMatchObject({ total: 8, left: offered - 8 })
+  const tests = duties.filter((d) => d.kind === "promise" && d.file.startsWith("test/"))
+  expect(tests.length).toBeWithin(1, 5)
+})
+
+test("an audit gives up when the model is gone, and says so", async () => {
+  await using s = await stand()
+  s.model = () => ({
+    id: "test/gone",
+    open: () => {
+      const say = () => Promise.reject(new ModelError("test/gone", "HTTP 521"))
+      return { say, answer: say }
+    },
+  })
+  s.settings.parallel = 1
+  expect((await audit(s)).reckoning.verdict).toBe("blind")
+  expect(s.events.filter((e) => e.type === "seat" && e.note === "test/gone: HTTP 521")).toHaveLength(6)
+  expect(s.budget.why).toContain("6 seats in a row")
 })
 
 test("silence from readers who found what was planted is a clean verdict", async () => {
@@ -94,6 +143,15 @@ test("silence from readers who found what was planted is a clean verdict", async
   const { reckoning } = await audit(s)
   expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 3 })
   expect(reckoning.caught).toBe(reckoning.planted)
+  // Running out of turns after reading everything takes nothing away from that.
+  const restless: Script = function* (brief) {
+    const files = Object.keys(RELIQUARY).filter((path) => brief.includes(`- ${path}`))
+    const look = { calls: files.map((path) => ({ name: "look", input: { path } })) }
+    yield { calls: planted(files, yield look) }
+    for (;;) yield look
+  }
+  await using r = await stand({ hunter: restless, confronter: idle, oathbreaker: settleAll, gatekeeper: settleAll })
+  expect((await audit(r)).reckoning).toMatchObject({ verdict: "clean", lotsRead: 3 })
   // Unless what the comments and tests say was never looked into.
   await using t = await stand({
     hunter: keen,

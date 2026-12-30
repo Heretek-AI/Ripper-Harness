@@ -57,6 +57,8 @@ const STRAYS = 4
 /** What one clerk is asked to read. */
 const SENTENCES_EACH = 600
 const MOST_SENTENCES = 2400
+/** How much more than their share several clerks may pick, because some will pick less. */
+const SPARE = 1.3
 
 const GRAVITIES = ["high", "medium", "low"] as const
 
@@ -87,32 +89,28 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
   const all = await promisesOf(tree, (path) => scope.includes(path))
   const sentences = heardOf(all, scope)
   if (sentences.length === 0) return { errands: [], left: 0 }
-  const batches = chunks(sentences, SENTENCES_EACH)
-  const quota = Math.ceil((most / batches.length) * (batches.length > 1 ? 1.3 : 1))
-  const byBatch: Sheaf[][] = batches.map(() => [])
-  await inBatches(batches, ctx.settings.parallel, async (batch) => {
+  const batches = batchesOf(tree, sentences, most)
+  const sheaves: Sheaf[][] = batches.map(() => [])
+  await inBatches([...batches.entries()], ctx.settings.parallel, async ([i, { own, quota }]) => {
     if (ctx.signal.aborted || ctx.budget.gone) return
-    const index = batches.indexOf(batch)
-    const seat = batches.length > 1 ? `clerk ${index + 1}` : "clerk"
-    const picked = await pick(ctx, seat, batch, scope, quota)
-    if (picked) byBatch[index] = capSheaves(picked, quota)
+    const seat = batches.length > 1 ? `clerk ${i + 1}` : "clerk"
+    const picked = await pick(ctx, seat, own, scope, quota)
+    if (picked) sheaves[i] = picked
     else {
       ctx.emit({
         type: "note",
         tone: "warn",
         text: `The ${seat} picked nothing, so the strictest sentences are tried.`,
       })
-      const strictest = batch.toSorted((a, b) => weightOf(b.text) - weightOf(a.text)).slice(0, quota)
-      byBatch[index] = [{ gravity: 1, promises: strictest }]
+      const strictest = own.toSorted((a, b) => weightOf(b.text) - weightOf(a.text)).slice(0, quota)
+      sheaves[i] = [{ gravity: 1, promises: strictest }]
     }
   })
-  // Interleave batches by gravity so a fast or verbose clerk cannot crowd out another's promises.
+  // The clerks take turns, so one who files a lot or files first cannot crowd out what another picked.
   const chosen = GRAVITIES.flatMap((_, gravity) => {
-    const lists = byBatch.map((own) => own.filter((s) => s.gravity === gravity).flatMap((s) => s.promises))
-    const longest = Math.max(0, ...lists.map((l) => l.length))
-    const out: Promised[] = []
-    for (let i = 0; i < longest; i++) for (const list of lists) if (list[i]) out.push(list[i]!)
-    return out
+    const piles = sheaves.map((own) => own.filter((s) => s.gravity === gravity).flatMap((s) => s.promises))
+    const highest = Math.max(...piles.map((pile) => pile.length))
+    return Array.from({ length: highest }, (_, i) => piles.flatMap((pile) => pile.slice(i, i + 1))).flat()
   })
   const errands = chunks(chosen.slice(0, most), PROMISES_EACH).map(
     (own, i): Errand => ({
@@ -127,16 +125,23 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[], 
   return { errands, left: Math.max(0, chosen.length - most) }
 }
 
-function capSheaves(picked: Sheaf[], quota: number): Sheaf[] {
-  let left = quota
-  const out: Sheaf[] = []
-  for (const sheaf of picked.toSorted((a, b) => a.gravity - b.gravity)) {
-    if (left <= 0) break
-    const promises = sheaf.promises.slice(0, left)
-    left -= promises.length
-    if (promises.length > 0) out.push({ gravity: sheaf.gravity, promises })
-  }
-  return out
+/**
+ * What each clerk reads, and how much he may pick. Documents, instructions to agents and names of tests get equal
+ * shares: a project can have more test names than anything else, and those are the promises somebody already tried.
+ */
+function batchesOf(tree: Tree, sentences: Promised[], most: number): { own: Promised[]; quota: number }[] {
+  const kinds = new Map(tree.files.map((f) => [f.path, f.kind]))
+  const voice = ({ file }: Promised) => (kinds.get(file) === "config" ? "word" : kinds.get(file))
+  const voices = [...Map.groupBy(sentences, voice).values()].sort((a, b) => a.length - b.length)
+  let room = most
+  return voices.flatMap((said, i) => {
+    // What a short list leaves over goes to the longer ones.
+    const share = Math.min(said.length, room / (voices.length - i))
+    room -= share
+    const parts = chunks(said, SENTENCES_EACH)
+    const spare = voices.length + parts.length > 2 ? SPARE : 1
+    return parts.map((own) => ({ own, quota: Math.ceil((share / parts.length) * spare) }))
+  })
 }
 
 const chunks = <T>(items: T[], size: number): T[][] =>

@@ -78,7 +78,8 @@ async function main(argv: string[]): Promise<number> {
           : "The terminal UI needs a terminal. Try ripper --help.",
       )
 
-    process.once("SIGINT", () => stop.abort())
+    // However it is told to stop, what it has found so far is still written to .ripper/runs.
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => stop.abort())
     const log = plainLog(
       (line) => process.stderr.write(`${line}\n`),
       process.stderr.isTTY && !process.env.NO_COLOR,

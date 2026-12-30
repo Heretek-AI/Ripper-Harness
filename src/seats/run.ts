@@ -22,9 +22,13 @@ export interface Bill extends Usage {
   cost?: number
 }
 
+const STRIKES = 6
+
 export class Budget {
   spent = 0
   dollars = 0
+  /** Seats in a row that ended because the model could not be reached. */
+  private strikes = 0
   readonly bills = new Map<SeatName, Bill>()
   constructor(
     readonly limit: number,
@@ -33,6 +37,7 @@ export class Budget {
   ) {}
   add(usage: Usage, role: SeatName, { id, effort }: Model): void {
     // Cached input is billed at a fraction, so it counts for a tenth.
+    this.strikes = 0
     this.spent += usage.input + usage.output + usage.cached / 10
     const price = this.prices[id]
     const cost =
@@ -47,11 +52,19 @@ export class Budget {
     if (cost !== undefined) bill.cost = (bill.cost ?? 0) + cost
     this.bills.set(role, bill)
   }
+  /** A seat was lost to the model. When all of them are, going on would only make a report about nothing. */
+  strike(): void {
+    this.strikes++
+  }
+  private get cutOff(): boolean {
+    return this.strikes >= STRIKES
+  }
   get gone(): boolean {
-    return this.spent >= this.limit || this.dollars >= this.spend
+    return this.spent >= this.limit || this.dollars >= this.spend || this.cutOff
   }
   /** Which limit it was. */
   get why(): string {
+    if (this.cutOff) return `the model failed ${this.strikes} seats in a row`
     return this.dollars >= this.spend ? `the limit of $${this.spend} is reached` : "the token budget ran out"
   }
 }
@@ -148,7 +161,10 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
     }
   } catch (error) {
     if (signal.aborted) return finish("failed", "stopped")
-    if (error instanceof ModelError) return finish("failed", error.message)
+    if (error instanceof ModelError) {
+      budget.strike()
+      return finish("failed", error.message)
+    }
     throw error
   }
 }

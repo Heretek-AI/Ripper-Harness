@@ -38,7 +38,8 @@ interface Chunk {
   error?: { message?: string }
 }
 
-const RETRIES = 4
+/** Enough to sit out two minutes. An audit runs for hours, and a router that restarts must not cost it its readers. */
+const RETRIES = 7
 const wait = (attempt: number, signal: AbortSignal) => pause(500 * 2 ** attempt, undefined, { signal })
 
 export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
@@ -173,9 +174,14 @@ async function post(
       return error
     })
     if (response instanceof Response && response.ok && response.body) return response
-    const transient = response instanceof Error || response.status === 429 || response.status >= 500
-    const detail =
-      response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
+    const said = response instanceof Error ? response.message : (await response.text()).slice(0, 400)
+    const detail = response instanceof Error ? said : `HTTP ${response.status} ${said}`
+    // An API that refuses says why, in JSON. A bare 403 comes from a proxy in front of it, often while the API is down.
+    const transient =
+      response instanceof Error ||
+      response.status === 429 ||
+      response.status >= 500 ||
+      (response.status === 403 && !said.trimStart().startsWith("{"))
     if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
     const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
     await (asked > 0 ? pause(Math.min(asked, 60) * 1000, undefined, { signal }) : wait(attempt, signal))

@@ -69,6 +69,8 @@ export async function hunt(ctx: RunContext, tree: Tree, lots: Lot[], docket: Doc
         signal: ctx.signal,
         emit,
       })
+      // Whoever ran out of turns after reading the whole lot has read it. The planted defects say whether he was awake.
+      if (shift.end === "spent" && eyes.unread(lot.files).length === 0) shift.end = "closed"
     } finally {
       await bench.dispose()
     }
