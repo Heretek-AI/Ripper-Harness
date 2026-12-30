@@ -3,7 +3,7 @@
 // No wording is compared. A finding is a known defect when its cure turns the key's check around, or when
 // the key's cure turns the finding's repro around.
 import { inBatches } from "../../src/core/bench.ts"
-import { fire } from "../../src/core/probe.ts"
+import { fire, saidOnly } from "../../src/core/probe.ts"
 import { applyCure } from "../../src/core/proof.ts"
 import type { AuditReport } from "../../src/flow/audit.ts"
 import { benches, checkout } from "./checkout.ts"
@@ -25,11 +25,12 @@ await inBatches(
   4,
   async ({ finding, known }) => {
     const { file, cure, repro } = finding.accusation
-    const answers = async () => (await fire(await probeOf(known), () => curing(file, cure))).said(known.fixed)
+    const answers = async () =>
+      saidOnly(await fire(await probeOf(known), () => curing(file, cure)), known.fixed, known.bug)
     const answered = async () => {
       if (known.cure === undefined) return false
       const theirs = { ...placeIn(source.get(known.file)!, known), text: known.cure }
-      return (await fire(repro!, () => curing(known.file, theirs))).said(repro!.fixed)
+      return saidOnly(await fire(repro!, () => curing(known.file, theirs)), repro!.fixed, repro!.bug)
     }
     if ((await answers()) || (await answered())) matches.get(finding.id)!.push(known)
   },

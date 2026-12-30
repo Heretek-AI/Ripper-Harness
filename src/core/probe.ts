@@ -28,6 +28,9 @@ export async function fire(probe: Probe, raise: () => Promise<Bench>, limitMs?: 
   }
 }
 
+/** Whether it printed the one and not the other. A crash quotes the line it died on, and that line often holds both. */
+export const saidOnly = ({ said }: Echo, wanted: string, other: string): boolean => said(wanted) && !said(other)
+
 /** Probes that finish within this are asked more often. */
 const QUICK_MS = 2_000
 

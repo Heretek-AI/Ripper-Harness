@@ -94,6 +94,7 @@ Most of the missed defects are checks that are not there: nobody asks who approv
 - A router that is full is asked again later, and requests of one conversation carry the same `x-session-id`.
 - A runaway repro is killed before Ripper is. One had taken 13 GB.
 - Duplicates are compared several at a time. One pair after another took 35 minutes.
+- A charge is only called a duplicate before its trial if its cure is the same change. In this run, 16 of the 31 duplicates were set aside untried because their cure also satisfied an earlier repro, and some of those may have been defects of their own.
 
 ```sh
 bun trials/teamwork-fa59b71/prompt.ts <clone> <issue.md> <out.json> [sample]

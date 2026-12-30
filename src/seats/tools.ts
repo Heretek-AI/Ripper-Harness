@@ -8,8 +8,9 @@ import { grep } from "./grep.ts"
 import { integer, type SeatTool, text } from "./run.ts"
 
 const LOOK_LINES = 500
-/** A longer line is data. Whoever needs the rest can print it with a command. */
+/** A longer line is most often data, so it is only shown whole when it is asked for alone. */
 const LINE_CHARS = 2_000
+const LONE_LINE_CHARS = 100_000
 const RUN_CHARS = 12_000
 const HITS = 80
 
@@ -17,10 +18,10 @@ const HITS = 80
 export class Eyes {
   private readonly seen = new Map<string, Set<number>>()
   constructor(private readonly onSee: (path: string, from: number, to: number) => void) {}
-  see(path: string, from: number, to: number): void {
+  see(path: string, from: number, to: number, whole: (line: number) => boolean): void {
     this.onSee(path, from, to)
     const lines = this.seen.get(path) ?? new Set()
-    for (let n = from; n <= to; n++) lines.add(n)
+    for (let n = from; n <= to; n++) if (whole(n)) lines.add(n)
     this.seen.set(path, lines)
   }
   /** Parts of which more than a tenth was never displayed. */
@@ -51,9 +52,12 @@ export function look(bench: Bench, eyes?: Eyes): SeatTool {
       const lines = (await bench.read(path)).split("\n")
       const from = Math.max(1, integer(input, "from", 1))
       const to = Math.min(lines.length, integer(input, "to", lines.length), from + LOOK_LINES - 1)
-      eyes?.see(path, from, to)
+      const most = from === to ? LONE_LINE_CHARS : LINE_CHARS
+      eyes?.see(path, from, to, (n) => lines[n - 1]!.trimEnd().length <= most)
       const clip = (line: string) =>
-        line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)} (${line.length - LINE_CHARS} more characters)` : line
+        line.length > most
+          ? `${line.slice(0, most)} (${line.length - most} more characters${from === to ? "" : "; look at this line alone to read on"})`
+          : line
       const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${clip(line.trimEnd())}`)
       return `${body.join("\n")}${to < lines.length ? `\n(${lines.length - to} more lines)` : ""}`
     },

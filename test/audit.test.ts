@@ -134,6 +134,33 @@ test("one defect charged twice is proven once", async () => {
   expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
   expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
   expect(new Set(findings.map((f) => f.id)).size).toBe(findings.length)
+  // A charge whose cure also mends its neighbour may hold a second defect, so it gets a trial of its own.
+  const range = (title: string, cure: string, input: number, word: string) => {
+    const [bug, fixed] = [`${word}=let in`, `${word}=refused`]
+    const check = `import { allowed } from "../src/range.ts"\nconsole.log(allowed(${input}) ? "${bug}" : "${fixed}")\n`
+    return { ...KNOWN[1]!, title, file: "src/range.ts", line: "  return n <= 10", cure, check, bug, fixed }
+  }
+  const upper = range("Ten is let in", "  return n < 10", 10, "TEN")
+  const both = range("Negatives are let in", "  return n >= 0 && n < 10", -1, "MINUS")
+  await using r = await stand({
+    hunter: function* () {
+      // The demo's own charge() looks a line up in the demo project, and this file is not part of it.
+      const calls = [upper, both].map((known) => {
+        const { name, input } = charge(known)
+        return { name, input: { ...input, lines: [2, 2], cure: { start: 2, end: 2, text: known.cure } } }
+      })
+      yield { calls }
+    },
+    prosecutor: function* (brief) {
+      yield { calls: [showing(brief.includes(both.title) ? both : upper)] }
+    },
+  })
+  await r.write("src/range.ts", "export function allowed(n: number): boolean {\n  return n <= 10\n}\n")
+  // One at a time, and nothing planted: the file has only the one line to plant in.
+  Object.assign(r.settings, { parallel: 1, salt: 0 })
+  const ranged = await audit(r, { scope: ["src/range.ts"] })
+  const standing = ranged.findings.filter((f) => f.state !== "dismissed")
+  expect(standing.map((f) => f.accusation.title).sort()).toEqual([both.title, upper.title])
   // A charge that nobody tried to show is not an acquittal.
   await using t = await stand({ hunter: twice, prosecutor: function* () {} })
   expect((await audit(t, { scope: ["src/vault.ts"] })).reckoning.verdict).toBe("blind")

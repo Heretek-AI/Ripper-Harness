@@ -1,6 +1,6 @@
 // Shows that the key is true: bun trials/teamwork-fa59b71/prove.ts <clone of opencode-teamwork-v2>
 import { inBatches } from "../../src/core/bench.ts"
-import { fire } from "../../src/core/probe.ts"
+import { fire, saidOnly } from "../../src/core/probe.ts"
 import { prove } from "../../src/core/proof.ts"
 import { benches, checkout } from "./checkout.ts"
 import { BROKEN, KEY, placeIn, probeOf, REPAIRED } from "./key.ts"
@@ -15,7 +15,7 @@ await inBatches(KEY, 4, async (known) => {
   const repro = await probeOf(known)
   const before =
     cure === undefined
-      ? (await fire(repro, benches(broken))).said(known.bug)
+      ? saidOnly(await fire(repro, benches(broken)), known.bug, known.fixed)
       : (
           await prove(
             { title, file, lines: [start, end], excerpt: code, why: "", repro, cure: { start, end, text: cure } },
@@ -23,7 +23,8 @@ await inBatches(KEY, 4, async (known) => {
             benches(broken),
           )
         ).ruling === "proven"
-  const after = (await fire(repro, benches(repaired))).said(known.open ? known.bug : known.fixed)
+  const [expected, other] = known.open ? [known.bug, known.fixed] : [known.fixed, known.bug]
+  const after = saidOnly(await fire(repro, benches(repaired)), expected, other)
   if (!before || !after) wrong++
   const early = cure === undefined ? "shown" : "proven"
   const late = known.open ? "still there after PR 1431" : "gone after PR 1431"

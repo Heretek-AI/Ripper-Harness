@@ -5,7 +5,7 @@
 // That seat may be wrong as well: only `prove` in core/proof.ts decides.
 import { join } from "node:path"
 import { Bench, inBatches } from "../core/bench.ts"
-import { fire, shown } from "../core/probe.ts"
+import { fire, saidOnly, shown } from "../core/probe.ts"
 import { applyCure, prove, type Raise, type Verdict } from "../core/proof.ts"
 import { pathsOf, type Tree } from "../core/tree.ts"
 import { PROSECUTOR } from "../seats/prompts.ts"
@@ -25,14 +25,14 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
     finding.state = "on-trial"
     emit({ type: "finding", finding })
     const known = provenIn(findings, finding)
-    // Asking a few neighbours takes seconds. Finding the same way in again takes a seat many turns.
-    const same = await firstOf(known.slice(0, 5), 1, (earlier) => cures(finding, earlier, raise))
+    // Only the same cure settles it without a trial. This cure passing an earlier repro would not: it may mend more.
+    const same = known.find((earlier) => sameCure(earlier, finding))
     if (same) fold(finding, same)
     else await tryOne(ctx, tree, finding, known[0], raise)
     emit({ type: "finding", finding })
     emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
   })
-  // Two that were tried at the same time could not know of each other.
+  // With a repro of its own, each can be asked whether an earlier cure already mends it.
   const proven = findings.filter((f) => f.state === "proven")
   for (const [i, later] of proven.entries()) {
     emit({ type: "progress", done: i, total: proven.length, what: "proven defects compared" })
@@ -50,11 +50,14 @@ const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding)
     .filter((f) => f.state === "proven" && f.accusation.file === file)
     .sort((a, b) => Math.abs(a.accusation.lines[0] - lines[0]) - Math.abs(b.accusation.lines[0] - lines[0]))
 
+const sameCure = ({ accusation: { cure: a } }: Finding, { accusation: { cure: b } }: Finding): boolean =>
+  a.start === b.start && a.end === b.end && a.text.trimEnd() === b.text.trimEnd()
+
 /** Whether the cure of one also satisfies the repro of the other. Then they are one defect, reported twice. */
 async function cures({ accusation: { file, cure } }: Finding, { accusation }: Finding, raise: Raise): Promise<boolean> {
   const repro = accusation.repro!
-  const { said } = await fire(repro, () => raise((path, body) => (path === file ? applyCure(body, cure) : body)))
-  return said(repro.fixed)
+  const echo = await fire(repro, () => raise((path, body) => (path === file ? applyCure(body, cure) : body)))
+  return saidOnly(echo, repro.fixed, repro.bug)
 }
 
 function fold(finding: Finding, into: Finding): void {

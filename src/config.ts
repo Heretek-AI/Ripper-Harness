@@ -64,7 +64,7 @@ export async function loadSettings(root: string): Promise<Settings> {
   const user = await readJson(userConfigPath())
   const { providers: _, ...project } = await readJson(join(root, ".ripper", "config.json"))
   const env = process.env.RIPPER_MODEL ? { model: process.env.RIPPER_MODEL } : {}
-  return {
+  const settings = {
     ...DEFAULTS,
     ...user,
     ...project,
@@ -72,6 +72,15 @@ export async function loadSettings(root: string): Promise<Settings> {
     seats: { ...user.seats, ...project.seats },
     providers: { ...BUILT_IN, ...user.providers },
   }
+  for (const [name, least] of [
+    ["tokens", 1],
+    ["parallel", 1],
+    ["lot", 1],
+    ["salt", 0],
+  ] as const)
+    if (!Number.isInteger(settings[name]) || settings[name] < least)
+      throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)
+  return settings
 }
 
 async function readJson(path: string): Promise<Partial<Settings>> {

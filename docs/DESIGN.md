@@ -48,7 +48,7 @@ This turns "nothing found" from an opinion into a measurement. It is a rough one
 
 ### Proof
 
-An accusation is thrown out unless all of this holds. A prosecutor is told what its repro printed and may try again, or drop the charge. One that nobody tried stays open, and an audit with open charges is `blind`.
+An accusation is thrown out unless all of this holds. A prosecutor is told what its repro printed and may try again, or drop the charge. One that nobody tried stays open. If nothing else was proven, that makes the audit `blind`; otherwise the verdict says how many are open.
 
 | Step | What it stops |
 |---|---|
@@ -62,7 +62,7 @@ An accusation is thrown out unless all of this holds. A prosecutor is told what 
 
 Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew, and everywhere else only the spacing changes. A repro that searches the text and ignores spaces could still get through, in JavaScript and TypeScript too if the code it looks for comes out as it was.
 
-Two accusations are the same defect when curing one also satisfies the repro of the other.
+Two accusations are the same defect when the cure of the earlier one also satisfies the repro of the later one. The other way round proves nothing, because the later cure may mend more. So every accusation gets a trial first, unless its cure is the same change.
 
 ### Memory
 
@@ -91,7 +91,7 @@ A command can leave things behind in its copy, and Ripper reads that copy from o
 
 ## Limits
 
-- **One trial, one model, one file.** [It](../trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects, where a prompt that could read the story found about 10. So taking the story away has a price: a missing check only looks missing to somebody who knows what was promised. Neither reader is told to ask who may call something.
+- **One trial, one model, one file.** [It](https://github.com/Heretek-AI/Ripper-Harness/blob/main/trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects, where a prompt that could read the story found about 10. So taking the story away has a price: a missing check only looks missing to somebody who knows what was promised. Neither reader is told to ask who may call something.
 - **The accusing side defines what is wrong.** A repro and a cure show that behaviour changes. Whether the first behaviour was a mistake is judged by a model, and then by you.
 - **Planted defects are a stand-in** for real ones, both for grading readers and for weighing tests.
 - **Some defects cannot be shown by a command** here: anything that needs a network, a database, a browser or real time. They are dismissed as unproven, which does not make them false. The reason is kept in the report.

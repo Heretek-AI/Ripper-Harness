@@ -345,13 +345,14 @@ export function reckon(
   const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
   const deliberate =
     disputed > 0 ? ` ${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
+  const open = untried > 0 ? ` ${untried} accusation${untried === 1 ? "" : "s"} never went to trial.` : ""
   if (proven + disputed > 0)
     return {
       ...base,
       verdict: "guilty",
-      because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate} ${share}`,
+      because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate}${open} ${share}`,
     }
-  if (untried > 0) return { ...base, verdict: "blind", because: `${untried} accusations never went to trial. ${share}` }
+  if (open) return { ...base, verdict: "blind", because: `${open.trim()} ${share}` }
   if (lots.unheard > 0)
     return {
       ...base,
@@ -418,11 +419,9 @@ function promisesOf(path: string, body: string, concerns: (words: string) => boo
   const named = [...body.matchAll(/\b(?:test|it)\s*\(\s*(["'`])(.{8,200}?)\1/g)]
     .filter((m) => concerns(m[2]!))
     .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[2]}` }))
-  const python = [...body.matchAll(/^[ \t]*def (test_\w{6,})/gm)].map((m) => ({
-    file: path,
-    line: at(m.index),
-    text: `Test: ${m[1]!.replaceAll("_", " ")}`,
-  }))
+  const python = [...body.matchAll(/^[ \t]*def (test_\w{6,})/gm)]
+    .filter((m) => concerns(m[1]!))
+    .map((m) => ({ file: path, line: at(m.index), text: `Test: ${m[1]!.replaceAll("_", " ")}` }))
   return [...named, ...python]
 }
 
@@ -442,7 +441,10 @@ export async function testimonyFor(tree: Tree, lot: Lot): Promise<Testimony[]> {
   // Tests and documents speak of whole files. Of a stretch, only those that name something declared there are heard.
   const partial = lot.files.some((f) => !f.whole)
   const names = lot.files.map((f) => basename(f.path))
-  const namesOne = (words: string) => (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word))
+  // A Python test carries the name of what it tests inside its own: test_parse_line_keeps_tabs.
+  const within = (test: string) => [...declared].some((name) => `${test}_`.includes(`_${name.replace(/^_+/, "")}_`))
+  const namesOne = (words: string) =>
+    (words.match(/[\w$]+/g) ?? []).some((word) => declared.has(word) || (word.startsWith("test_") && within(word)))
   const ofTests = (words: string) => !partial || namesOne(words)
   const ofDocuments = (words: string) => (partial ? namesOne(words) : names.some((name) => words.includes(name)))
   const sources = new Set(pathsOf(tree, "source"))

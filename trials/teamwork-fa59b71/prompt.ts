@@ -76,8 +76,9 @@ const fileIssue = (by: string): SeatTool => ({
   brief: (i) => `${i.severity} ${i.location} ${i.title}`,
   async run(i) {
     const says = (name: string) => text(i, name)
+    const number = issues.length + 1
     issues.push({
-      number: issues.length + 1,
+      number,
       by,
       title: says("title"),
       severity: says("severity"),
@@ -88,7 +89,7 @@ const fileIssue = (by: string): SeatTool => ({
       impact: says("impact"),
     })
     await save()
-    return `Filed as #${issues.length}.`
+    return `Filed as #${number}.`
   },
 })
 
@@ -131,8 +132,7 @@ await inBatches(
       },
       brief: (i) => `#${number} ${i.label}`,
       async run(i) {
-        issue.verdict = text(i, "label")
-        issue.proof = text(i, "proof")
+        Object.assign(issue, { verdict: text(i, "label"), proof: text(i, "proof") })
         await save()
         return { content: "Posted.", ends: true }
       },
