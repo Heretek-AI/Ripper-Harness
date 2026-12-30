@@ -80,7 +80,14 @@ console.log(silence?.([{ at: 1, name: "a" }, { at: 2, name: "b" }], "a").length 
   const idle: Script = function* () {
     yield call("rest", { summary: "" })
   }
-  await using s = await stand({ inquisitor: examiner, smith, hunter: idle, confronter: idle })
+  await using s = await stand({
+    inquisitor: examiner,
+    smith,
+    hunter: idle,
+    confronter: idle,
+    oathbreaker: idle,
+    gatekeeper: idle,
+  })
   const forged = await build(s, "Add silence(tolls, name) to src/bell.ts")
   expect(verdicts).toEqual([
     expect.stringContaining('must print "SILENCE=missing"'),

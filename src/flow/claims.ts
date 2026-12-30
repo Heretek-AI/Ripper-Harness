@@ -10,7 +10,7 @@ import { Bench, inBatches } from "../core/bench.ts"
 import { blurred, type Echo, fire, shown, steady, strayFile } from "../core/probe.ts"
 import { twinOf } from "../core/proof.ts"
 import { stateDir } from "../core/seal.ts"
-import { pathsOf, survey, type Tree } from "../core/tree.ts"
+import { PRODUCT, pathsOf, survey, type Tree } from "../core/tree.ts"
 import { CLERK, INQUISITOR } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { list, look, PROBE_SCHEMA, readProbe, run, search } from "../seats/tools.ts"
@@ -185,7 +185,7 @@ async function tryClaim(
     },
   }
   const bench = await blindBench(head, headTree)
-  const code = pathsOf(headTree, "source", "config")
+  const code = pathsOf(headTree, ...PRODUCT)
   try {
     await runSeat({
       ...voice(head),

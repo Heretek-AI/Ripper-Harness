@@ -1,5 +1,5 @@
 // Says what is missing, and what to type about it.
-import { modelFor, type SeatName, type Settings, userConfigPath } from "./config.ts"
+import { modelFor, SEATS, type SeatName, type Settings, userConfigPath } from "./config.ts"
 import { findJail } from "./core/bench.ts"
 import { survey } from "./core/tree.ts"
 import { testCommand, testFiles } from "./core/weigh.ts"
@@ -23,16 +23,11 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   )
   add("git", Bun.which("git") !== null, Bun.which("git") ? "found" : "missing. Patches and claims need it")
   add("gh", true, Bun.which("gh") ? "found; claims --pr works" : "not found. Only claims --pr needs it")
-  const seats: SeatName[] = ["hunter", "confronter", "prosecutor", "arbiter", "clerk", "inquisitor", "smith", "oracle"]
-  const ids = new Map<string, SeatName[]>()
   try {
-    for (const seat of seats) {
-      const { id } = modelFor(settings, seat)
-      ids.set(id, [...(ids.get(id) ?? []), seat])
-    }
-    for (const [id, names] of ids)
-      add("model", true, `${id} for ${names.length === seats.length ? "every seat" : names.join(", ")}`)
-    if (call) for (const names of ids.values()) add("call", ...(await tryCall(settings, names[0]!)))
+    const chairs = chairsOf(settings)
+    for (const [chair, names] of chairs)
+      add("model", true, `${chair} for ${names.length === SEATS.length ? "every seat" : names.join(", ")}`)
+    if (call) for (const names of chairs.values()) add("call", ...(await tryCall(settings, names[0]!)))
   } catch (error) {
     add("model", false, `${(error as Error).message}\nExample ${userConfigPath()}: {"model": "opencode/<model>"}`)
   }
@@ -44,6 +39,14 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   else if (runner && files.length === 0) add("tests", true, "there are no test files here yet")
   else add("tests", false, 'cannot tell how to run one test file. Set "test" in .ripper/config.json')
   return symptoms
+}
+
+/** Which seats share a model and an effort. */
+function chairsOf(settings: Settings): Map<string, SeatName[]> {
+  return Map.groupBy(SEATS, (seat) => {
+    const { id, effort } = modelFor(settings, seat)
+    return effort ? `${id}, effort ${effort},` : id
+  })
 }
 
 async function tryCall(settings: Settings, seat: SeatName): Promise<[boolean, string]> {

@@ -54,6 +54,8 @@ export interface OpenOptions {
 export interface Model {
   /** provider/model, as configured. */
   id: string
+  /** Reasoning effort that is asked for. Without one, the provider decides and does not say what. */
+  effort?: string
   open(options: OpenOptions): Conversation
 }
 
