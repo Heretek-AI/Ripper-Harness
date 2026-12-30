@@ -73,7 +73,9 @@ export function lex(text: string, family: Family): Lexed {
   }
 
   if (family === "markup") {
-    for (let i = text.indexOf("<!--"); i !== -1; i = text.indexOf("<!--", i)) i = comment(i, upTo("-->", i))
+    // Browsers also end a comment at `--!>`. Missing that would blank live code out of a reader's copy.
+    for (const { index, 0: found } of text.matchAll(/<!--(?:-?>|.*?(?:--!?>|$))/gs))
+      comment(index, index + found.length)
     return { zones, comments }
   }
 

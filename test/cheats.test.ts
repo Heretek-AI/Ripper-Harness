@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { Bench, findJail } from "../src/core/bench.ts"
 import { type Accusation, prove, type Ruling } from "../src/core/proof.ts"
+import { veil } from "../src/core/veil.ts"
 import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge } from "../src/demo/script.ts"
 import { readAccusation } from "../src/seats/tools.ts"
@@ -87,4 +88,22 @@ test("what a command leaves behind leads nowhere outside its bench", async () =>
   } finally {
     await bench.dispose()
   }
+})
+
+test("code cannot hide from the readers in a comment that a browser ends early", () => {
+  const page = "<!-- fine --!><script>steal()</script><!-- fine --><p>shown</p><!--> <b>shown</b> <!-- never closed"
+  const { text } = veil("page.html", page)
+  expect(text.trim().replace(/ +/g, " ")).toBe("<script>steal()</script> <p>shown</p> <b>shown</b>")
+  expect(text).toHaveLength(page.length)
+})
+
+test("a key that is not whole signs nothing", async () => {
+  await using s = await stand()
+  await s.write("ripper/seal.key", "")
+  const program = `const { seal } = await import("${join(import.meta.dir, "../src/core/seal.ts")}"); console.log(seal({}).seal)`
+  const { stdout, stderr } = Bun.spawnSync([process.execPath, "-e", program], {
+    env: { ...process.env, XDG_STATE_HOME: s.root },
+  })
+  expect(stdout.toString()).toBe("")
+  expect(stderr.toString()).toContain("damaged")
 })

@@ -34,7 +34,7 @@ export function veil(path: string, text: string): Veiled {
     const body = text.slice(start, end)
     if (PRAGMA.test(body)) continue
     const kept = SUPPRESSION.exec(body)?.[0] ?? ""
-    const close = kept ? (/(?:\*\/|-->)$/.exec(body)?.[0] ?? "") : ""
+    const close = kept ? (/(?:\*\/|--!?>)$/.exec(body)?.[0] ?? "") : ""
     const said = body.slice(kept.length, body.length - close.length)
     out += text.slice(last, start) + kept + said.replace(/[^\n\r]/g, " ") + close
     last = end

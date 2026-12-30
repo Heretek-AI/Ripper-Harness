@@ -4,23 +4,37 @@
 // so neither a model nor a committed file can mint a receipt. A record sealed
 // on another machine fails the check here too, on purpose: proof does not travel.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 export const stateDir = () => join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "ripper")
+
+const KEY_BYTES = 32
 
 let cached: Buffer | undefined
 
 function key(): Buffer {
   if (cached) return cached
   const path = join(stateDir(), "seal.key")
-  if (!existsSync(path)) {
-    mkdirSync(stateDir(), { recursive: true, mode: 0o700 })
-    writeFileSync(path, randomBytes(32), { mode: 0o600 })
-    chmodSync(path, 0o600)
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 })
+  // Linking a finished file into place is the only step others can see, so nobody reads
+  // half a key, and of two first runs at once only one gets to choose it.
+  const draft = join(stateDir(), `seal.${randomBytes(6).toString("hex")}`)
+  try {
+    if (!existsSync(path)) {
+      writeFileSync(draft, randomBytes(KEY_BYTES), { mode: 0o600, flag: "wx" })
+      linkSync(draft, path)
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+  } finally {
+    rmSync(draft, { force: true })
   }
-  cached = readFileSync(path)
+  const bytes = readFileSync(path)
+  if (bytes.length !== KEY_BYTES)
+    throw new Error(`${path} is damaged. Delete it, and every answer has to be proven again.`)
+  cached = bytes
   return cached
 }
 
