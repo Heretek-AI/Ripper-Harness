@@ -13,13 +13,22 @@ import time
 
 TEST_MARKER = ".test."
 GO_TEST_SUFFIX = "_test.go"
-FIX_SUBJECT_RE = re.compile(r"(?:^\W*(?:bug)?fix|\bfix(?:es|ed)?\b)", re.I)
+FIX_PREFIX_RE = re.compile(r"^\W*(?:bug)?fix", re.I)
+FIX_WORD_RE = re.compile(r"\bfix(?:es|ed)?\b", re.I)
 PY_TEST_RE = re.compile(r"(^|/)test_[^/]*\.py$")
 TS_SRC_RE = re.compile(r"\.tsx?$")
 HONO_FAIL_RE = re.compile(r"^[ \t]*(?:FAIL|×)[ \t]+([^\n]+)", re.M)
-HONO_TIME_RE = re.compile(r"[ \t]+\d+m?s$")
 PY_FAIL_RE = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
 GO_FAIL_RE = re.compile(r"^[ \t]*--- FAIL: (\S+)", re.M)
+
+
+def strip_duration(text: str) -> str:
+    parts = text.rsplit(None, 1)
+    if len(parts) == 2 and parts[1].endswith("s"):
+        num = parts[1][:-2] if parts[1].endswith("ms") else parts[1][:-1]
+        if num.isdigit():
+            return parts[0]
+    return text
 
 
 def build_configs(suite: Path) -> dict[str, dict]:
@@ -44,7 +53,7 @@ def build_configs(suite: Path) -> dict[str, dict]:
             "run": lambda f: TEST_MARKER in f and f.startswith("src/"),
             "cmd": lambda fs: ["node_modules/.bin/vp", "test", "--run", "--project", "main", "--reporter=verbose", *fs],
             "env": {},
-            "fails": lambda o: [HONO_TIME_RE.sub("", x) for x in HONO_FAIL_RE.findall(o)],
+            "fails": lambda o: [strip_duration(x) for x in HONO_FAIL_RE.findall(o)],
             "broken": lambda o: "Failed Suites" in o,
         },
         "crush": {
@@ -79,7 +88,7 @@ def collect_candidates(repo: Path, base: str, cfg: dict) -> tuple[int, list[dict
 
     candidates: list[dict] = []
     for row in rows:
-        if not FIX_SUBJECT_RE.search(row["s"]):
+        if not (FIX_PREFIX_RE.search(row["s"]) or FIX_WORD_RE.search(row["s"])):
             continue
         src = [f for f in row["f"] if cfg["src"](f[-1])]
         tst = [f[-1] for f in row["f"] if cfg["test"](f[-1])]
