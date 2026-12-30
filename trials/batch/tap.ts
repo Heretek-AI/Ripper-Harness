@@ -1,8 +1,9 @@
 // The only way out of the sandbox: passes requests to the model, sets the model and the effort, keeps what
 // was said (never the key), counts the cost and stops at the cap.
 // tap.ts <dir> <socket or port> <model> <effort> <cap in dollars>, with LLM_URL and LLM_KEY in the environment.
-// With "asked" for the model, the request decides about model and effort.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+// With "asked" for the model, the request decides about model and effort. REPLAY names the tap directory of an earlier,
+// interrupted attempt at the same run: what was answered there is not asked and paid for again.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 
 const [dir, socket, model, effort, cap] = process.argv.slice(2) as [string, string, string, string, string]
 /** Dollars for a million tokens: input, cached input, output. */
@@ -39,6 +40,21 @@ interface Body {
   stream?: boolean
   reasoning?: unknown
   stream_options?: { include_usage: boolean }
+}
+
+/** What tells two requests apart. The session is new in every attempt. */
+const print = ({ count, first, last }: { count: number; first: unknown[]; last: unknown[] }) =>
+  Bun.hash(JSON.stringify([count, first, last])).toString(36)
+
+const answered = new Map<string, string[]>()
+const earlier = process.env.REPLAY
+for (const file of earlier ? readdirSync(earlier).sort((a, b) => a.localeCompare(b)) : []) {
+  const answer = `${earlier}/${file.replace(".req.json", ".res.txt")}`
+  if (!file.endsWith(".req.json") || !existsSync(answer)) continue
+  const text = readFileSync(answer, "utf8")
+  if (!text.includes('"finish_reason":"') || text.includes('"error"')) continue
+  const key = print(JSON.parse(readFileSync(`${earlier}/${file}`, "utf8")))
+  answered.set(key, [...(answered.get(key) ?? []), text])
 }
 
 const record = (...cells: (string | number)[]) => appendFileSync(ledger, `${cells.join("\t")}\n`)
@@ -115,6 +131,12 @@ Bun.serve({
       last: messages.slice(-6),
     }
     writeFileSync(`${dir}/${id}.req.json`, JSON.stringify(kept))
+    const same = answered.get(print(kept))?.shift()
+    if (same !== undefined) {
+      writeFileSync(`${dir}/${id}.res.txt`, same)
+      record(id, session, "replay", 0, 0, 0, 0, 0, 0, name)
+      return new Response(same, { headers: { "content-type": "text/event-stream" } })
+    }
     try {
       const answer = await pass(body, session, request.signal)
       const [out, copy] = answer.body!.tee()

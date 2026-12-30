@@ -25,8 +25,8 @@ interface Entry {
   id: string
   run: string
   text: string
-  /** One for each judge. */
-  rulings: Ruling[]
+  /** One for each judge, and null from one who gave no answer that could be read. */
+  rulings: (Ruling | null)[]
 }
 
 /** Sections on what was clean, on method and on cleaning up report nothing. */
@@ -94,7 +94,7 @@ Answer with JSON alone: {"why": "one sentence", "matches": [{"id": "...", "degre
 
 let dollars = 0
 
-async function rule({ model, price }: Judge, text: string, tries = 4): Promise<Ruling> {
+async function rule({ model, price }: Judge, text: string, tries = 4): Promise<Ruling | null> {
   try {
     const answer = await fetch(`${process.env.LLM_URL}/chat/completions`, {
       method: "POST",
@@ -112,12 +112,15 @@ async function rule({ model, price }: Judge, text: string, tries = 4): Promise<R
     const cached = usage.prompt_tokens_details?.cached_tokens ?? 0
     dollars +=
       ((usage.prompt_tokens - cached) * price[0] + cached * price[1] + usage.completion_tokens * price[2]) / 1e6
-    const said: string = choices[0].message.content
+    const said: string = choices[0].message.content ?? ""
     const { matches } = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1))
     const real = (matches as { id: string; degree: Degree }[]).filter(({ id }) => KEY.some((k) => k.id === id))
     return Object.fromEntries(real.map(({ id, degree }) => [id, degree === "whole" ? "whole" : "part"]))
   } catch (error) {
-    if (tries === 0) throw error
+    if (tries === 0) {
+      console.log(`${model} gave no answer that could be read: ${(error as Error).message}`)
+      return null
+    }
     await Bun.sleep(3000)
     return rule({ model, price }, text, tries - 1)
   }
@@ -133,12 +136,19 @@ for (const run of runs) {
     pool.push({ id: Bun.hash(text).toString(36).slice(0, 7), run: run.slice(0, at), text, rulings: [] })
 }
 
+// What an interrupted run had settled is kept.
+const before: Entry[] = (await Bun.file(out).exists()) ? await Bun.file(out).json() : []
+const settled = new Map(before.filter((e) => e.rulings.length > 0 && !e.rulings.includes(null)).map((e) => [e.id, e]))
+for (const entry of pool) entry.rulings = settled.get(entry.id)?.rulings ?? []
+
 if (process.env.LLM_URL) {
-  const queue = pool.map((entry) => ({ entry, at: Math.random() })).sort((a, b) => a.at - b.at)
+  const open = pool.filter(({ rulings }) => rulings.length === 0)
+  const queue = open.map((entry) => ({ entry, at: Math.random() })).sort((a, b) => a.at - b.at)
   const work = async () => {
     for (let next = queue.pop(); next; next = queue.pop()) {
       const { entry } = next
       entry.rulings = await Promise.all(JUDGES.map((judge) => rule(judge, entry.text)))
+      if (queue.length % 20 === 0) await Bun.write(out, JSON.stringify(pool, null, 2))
     }
   }
   await Promise.all(Array.from({ length: AT_ONCE }, work))
@@ -146,7 +156,7 @@ if (process.env.LLM_URL) {
 await Bun.write(out, JSON.stringify(pool, null, 2))
 
 const unsure = pool
-  .filter(({ rulings: [a = {}, b = {}] }) => KEY.some(({ id }) => a[id] !== b[id]))
+  .filter(({ rulings: [a, b] }) => a === null || b === null || KEY.some(({ id }) => a?.[id] !== b?.[id]))
   .sort((a, b) => a.id.localeCompare(b.id))
 console.log(`${pool.length} findings, the judges differ on ${unsure.length}, $${dollars.toFixed(3)}`)
 for (const { id, text, rulings } of unsure)

@@ -51,6 +51,8 @@ trials/batch/ripper.sh <ripper checkout> <repo> <out> opencode-go/muse-ember-1.1
 
 The numbers are the limit in dollars and a free port. In place of `""` goes a file with more settings, for example `{"forewarn": false}`, or `{"seats": {"arbiter": "router/opencode-go/deepseek-v4.1-flash"}}` for a mix of models.
 
+An audit takes thousands of requests. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again.
+
 For the prompt of issue 1280, put the text of [the issue](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1280) in front of [`p1280.md`](p1280.md). Two of these at a time are enough for four cores.
 
 ## Match findings to the key
