@@ -1,7 +1,8 @@
 // Which known defects the promise list and the doors put in front of a reviewer:
 //
 //   bun trials/teamwork-fa59b71/reach.ts <clone>            without a model
-//   bun trials/teamwork-fa59b71/reach.ts <clone> --clerk    with the clerk picking the promises, which costs a little
+//   bun trials/teamwork-fa59b71/reach.ts <clone> --clerk [picks.json]
+//                                                           with the clerk picking the promises, which costs a little
 //
 // It says what a reviewer is asked about, and nothing about what he will find. Which sentence a defect breaks was
 // judged by hand, and only a sentence that says the opposite of what happens counts.
@@ -15,7 +16,21 @@ import { Budget } from "../../src/seats/run.ts"
 import { checkout } from "./checkout.ts"
 import { BROKEN, KEY } from "./key.ts"
 
-/** Words of the sentences that a defect breaks, and the door it comes in by with the question that asks about it. */
+/** Edits outside a worker's own files are refused, in every wording the project has for it. */
+const OWN_FILES = [
+  "edits outside them are denied by the permission hook",
+  "confines worker edits",
+  "`permission.evaluate` denies edit outside",
+  "Exclusive file ownership is enforced at runtime",
+]
+
+/**
+ * Words of the sentences that a defect breaks, and the door it comes in by with the question that asks about it.
+ *
+ * Every sentence that says the opposite of what happens is here, and no other. Two that look right are not: a depth
+ * budget of 3 is kept when a worker hires, and "Spawned workers cannot spawn subagents" is about workers of another
+ * kind, who are stopped.
+ */
 const REACH: Record<string, { said?: string[]; door?: [name: string, question: string] }> = {
   "gate-by-anyone": { door: ["gate", "Who may use it?"] },
   "gate-without-a-run": {
@@ -31,41 +46,24 @@ const REACH: Record<string, { said?: string[]; door?: [name: string, question: s
     said: ["then call `teamwork_interview` op approve", "Stop for explicit single user confirmation"],
     door: ["interview", "because the caller says so"],
   },
-  "sessions-scanned-once": {
+  "sessions-scanned-once": { said: OWN_FILES },
+  "lost-in-the-workspace": { said: OWN_FILES },
+  "owned-link-leads-out": { said: OWN_FILES },
+  "shell-without-limits": {
     said: [
-      "edits outside them are denied by the permission hook",
-      "confines worker edits to their plan-owned paths",
-      "permission.evaluate confines worker edits to owned paths",
-      "Exclusive file ownership is enforced at runtime",
-    ],
-  },
-  "lost-in-the-workspace": {
-    said: [
-      "edits outside them are denied by the permission hook",
-      "confines worker edits to their plan-owned paths",
-      "permission.evaluate confines worker edits to owned paths",
-      "Exclusive file ownership is enforced at runtime",
+      "Stay out of other workers' owned paths",
+      "Work only inside the ownedPaths",
+      "Implement only inside your exclusive ownedPaths",
     ],
   },
   "workers-that-hire": {
-    said: [
-      "Never spawn subagents",
-      "do not spawn subagents",
-      "Spawned workers cannot spawn subagents",
-      "depth budget of 3",
-    ],
+    said: ["; do not spawn subagents", "Never spawn subagents", "reports evidence without spawning subagents"],
   },
-  "shared-scratch": {
-    said: ["Per-agent scratch", "under the run's isolated scratch dirs"],
-  },
+  "shared-scratch": { said: ["er-agent scratch", "under the run's isolated scratch dirs"] },
   "busy-taken-for-idle": { said: ["busy workers still conflict", "a busy worker still blocks"] },
-  "shell-without-limits": { said: ["Stay out of other workers' owned paths", "Work only inside the ownedPaths"] },
-  "owned-link-leads-out": {
-    said: ["edits outside them are denied by the permission hook", "`permission.evaluate` denies edit outside"],
-  },
 }
 
-const [clone, flag] = process.argv.slice(2) as [string, string?]
+const [clone, flag, out] = process.argv.slice(2) as [string, string?, string?]
 const { root } = await checkout(clone, BROKEN)
 const tree = await survey(root)
 const scope = pathsOf(tree, "source")
@@ -91,22 +89,34 @@ const oddly = new Set(
   ),
 )
 
-let reached = 0
+/** What put each defect in front of a reviewer. Several can hang on one sentence, and then one reader decides them all. */
+const by = { door: 0, promise: 0 }
+const told = new Set<string>()
 for (const { id } of KEY) {
   const { said = [], door } = REACH[id] ?? {}
-  const promise = sentences.find(({ text }) => said.some((words) => text.includes(words)))
+  const promises = sentences.filter(({ text }) => said.some((words) => text.includes(words)))
   const asked =
     door &&
     oddly.has(door[0]) &&
     doors.some((e) => e.duties.some((d) => d.under === door[0] && d.text.includes(door[1])))
-  if (promise || asked) reached++
+  if (asked) by.door++
+  else if (promises.length > 0) {
+    by.promise++
+    for (const { file, line } of promises) told.add(`${file}:${line}`)
+  }
   const ways = [
-    ...(promise ? [`${promise.file}:${promise.line} "${promise.text.slice(0, 90)}"`] : []),
     ...(asked ? [`the door ${door[0]}, which is unlike the others`] : []),
+    ...promises.map(({ file, line, text }) => `${file}:${line} "${text.slice(0, 90)}"`),
   ]
   console.log(`${ways.length > 0 ? "asked " : "missed"}  ${id.padEnd(30)}${ways.join(`\n${" ".repeat(38)}`)}`)
 }
 console.log(
-  `\n${reached} of ${KEY.length} are in front of a reviewer. ${sentences.length} sentences, ${doors.length} seats at the doors.`,
+  [
+    `\n${by.door + by.promise} of ${KEY.length} are in front of a reviewer:`,
+    `${by.door} by a door, whatever the clerk picks, and ${by.promise} only by a promise, through ${told.size} sentences.`,
+    `${sentences.length} sentences, ${doors.length} seats at the doors.`,
+  ].join(" "),
 )
+// The picks themselves, so that the count can be checked by hand.
+if (out) await Bun.write(out, JSON.stringify(sentences, null, 2))
 for (const [seat, bill] of budget.bills) console.log(`${seat}: ${JSON.stringify(bill)}`)
