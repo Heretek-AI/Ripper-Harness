@@ -46,6 +46,7 @@ export function openaiModel(id: string, name: string, url: string, key: string |
     id,
     open({ system, tools, signal, onText }: OpenOptions): Conversation {
       const messages: WireMessage[] = [{ role: "system", content: system }]
+      const session = crypto.randomUUID()
       const wireTools = tools.map((t) => ({
         type: "function",
         function: { name: t.name, description: t.description, parameters: t.schema },
@@ -73,7 +74,7 @@ export function openaiModel(id: string, name: string, url: string, key: string |
           ...(wireTools.length > 0 && { tools: wireTools }),
           ...(effort && { reasoning_effort: effort }),
         })
-        const response = await post(id, `${url}/chat/completions`, body, key, signal)
+        const response = await post(id, `${url}/chat/completions`, body, key, session, signal)
         const calls: { id: string; name: string; args: string }[] = []
         const turn: Turn = { text: "", calls: [], stop: "done", usage: { input: 0, cached: 0, output: 0 } }
         let reasoning = ""
@@ -152,12 +153,18 @@ async function post(
   url: string,
   body: string,
   key: string | undefined,
+  /** Routers with several accounts keep a conversation on one of them by this, and with it the provider's cache. */
+  session: string,
   signal: AbortSignal,
 ): Promise<Response> {
   for (let attempt = 1; ; attempt++) {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(key && { authorization: `Bearer ${key}` }) },
+      headers: {
+        "content-type": "application/json",
+        "x-session-id": session,
+        ...(key && { authorization: `Bearer ${key}` }),
+      },
       body,
       signal,
     }).catch((error: Error) => {
