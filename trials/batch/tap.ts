@@ -1,6 +1,7 @@
 // The only way out of the sandbox: passes requests to the model, sets the model and the effort, keeps what
 // was said (never the key), counts the cost and stops at the cap.
-// tap.ts <dir> <socket> <model> <effort> <cap in dollars>, with LLM_URL and LLM_KEY in the environment.
+// tap.ts <dir> <socket or port> <model> <effort> <cap in dollars>, with LLM_URL and LLM_KEY in the environment.
+// With "asked" for the model, the request decides about model and effort.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 
 const [dir, socket, model, effort, cap] = process.argv.slice(2) as [string, string, string, string, string]
@@ -9,12 +10,17 @@ const PRICES: Record<string, [number, number, number]> = {
   "muse-ember-1.1": [0.07, 0.002, 0.35],
   "deepseek-v4.1-flash": [0.12, 0.0024, 0.48],
 }
-const price = PRICES[model.split("/").pop()!]
-if (!price) throw new Error(`no price for ${model}`)
+const priceOf = (name: string) => {
+  const price = PRICES[name.split("/").pop()!]
+  if (!price) throw new Error(`no price for ${name}`)
+  return price
+}
+if (model !== "asked") priceOf(model)
 const OVERLOADED = new Set([429, 500, 502, 503, 504, 529])
 
 mkdirSync(dir, { recursive: true })
-if (existsSync(socket)) unlinkSync(socket)
+const port = /^\d+$/.test(socket) ? Number(socket) : undefined
+if (port === undefined && existsSync(socket)) unlinkSync(socket)
 const ledger = `${dir}/ledger.tsv`
 const lines = existsSync(ledger) ? readFileSync(ledger, "utf8").trim().split("\n") : []
 let count = lines.length
@@ -28,6 +34,7 @@ interface Usage {
 }
 
 interface Body {
+  model?: string
   messages?: unknown[]
   stream?: boolean
   reasoning?: unknown
@@ -36,10 +43,14 @@ interface Body {
 
 const record = (...cells: (string | number)[]) => appendFileSync(ledger, `${cells.join("\t")}\n`)
 
-function cost(usage: Usage): [prompt: number, completion: number, dollars: string, cached: number, reasoning: number] {
+function cost(
+  name: string,
+  usage: Usage,
+): [prompt: number, completion: number, dollars: string, cached: number, reasoning: number] {
   const cached = usage.prompt_tokens_details?.cached_tokens ?? 0
   const [prompt, completion] = [usage.prompt_tokens ?? 0, usage.completion_tokens ?? 0]
-  const dollars = ((prompt - cached) * price![0] + cached * price![1] + completion * price![2]) / 1e6
+  const [fresh, seen, said] = priceOf(name)
+  const dollars = ((prompt - cached) * fresh + cached * seen + completion * said) / 1e6
   spent += dollars
   return [prompt, completion, dollars.toFixed(6), cached, usage.completion_tokens_details?.reasoning_tokens ?? 0]
 }
@@ -77,7 +88,7 @@ async function pass(body: Body, session: string, signal: AbortSignal): Promise<R
 }
 
 Bun.serve({
-  unix: socket,
+  ...(port === undefined ? { unix: socket } : { port, hostname: "127.0.0.1" }),
   idleTimeout: 0,
   async fetch(request) {
     if (request.method !== "POST") return new Response("{}", { status: 404 })
@@ -88,10 +99,10 @@ Bun.serve({
     const id = String(++count).padStart(5, "0")
     const start = Date.now()
     const { reasoning: _, ...asked } = (await request.json()) as Body
+    const name = model === "asked" ? asked.model! : model
     const body = {
       ...asked,
-      model,
-      reasoning_effort: effort,
+      ...(model !== "asked" && { model, reasoning_effort: effort }),
       ...(asked.stream && { stream_options: { include_usage: true } }),
     }
     const session =
@@ -111,7 +122,7 @@ Bun.serve({
         .text()
         .then((text) => {
           writeFileSync(`${dir}/${id}.res.txt`, text)
-          record(id, session, answer.status, Date.now() - start, ...cost(usageIn(text)))
+          record(id, session, answer.status, Date.now() - start, ...cost(name, usageIn(text)), name)
         })
         .catch(() => record(id, session, "cut", Date.now() - start, 0, 0, 0))
       const type = answer.headers.get("content-type") ?? "application/json"

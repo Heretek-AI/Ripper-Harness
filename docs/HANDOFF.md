@@ -1,6 +1,6 @@
 # Handoff, 2026-12-30
 
-Work stopped in the middle because of usage limits. This note says where things are. It is a claim like any other, so every line that can be checked names the check.
+The first batch is about to go on after a pause. This note says where things are. It is a claim like any other, so every line that can be checked names the check.
 
 ## The question
 
@@ -12,11 +12,11 @@ The cause in short: most missed defects are checks that nobody wrote. Ripper's r
 
 | What | Where | State | Check |
 |---|---|---|---|
-| Batch tools, first results | [pull request 3](https://github.com/Heretek-AI/Ripper-Harness/pull/3), `trials/batch` | works, but SonarCloud's gate fails on `later-fixes.py` (dense script, fixed paths) | `bun run check`, then a run with a limit of $0.10 |
-| New reviewers | branch `claude/project-thread-gguw9q`, `e1af80d` | unfinished: 5 of 41 tests fail, no real model has run on them | `bun run check` |
-| Free check that defects reach a reviewer | same branch | 12 of 16, exactly the number needed | `bun trials/teamwork-fa59b71/reach.ts <clone>` |
+| Batch tools, first results | [pull request 3](https://github.com/Heretek-AI/Ripper-Harness/pull/3), `trials/batch` | works; `later-fixes.py` was rewritten since its lists were made and has not been run again | `bun run check`, then a run with a limit of $0.10 |
+| New reviewers | [pull request 4](https://github.com/Heretek-AI/Ripper-Harness/pull/4) | built, review comments being worked in; no whole audit has run with a real model | `bun run check` |
+| Free check that defects reach a reviewer | same pull request | 12 of 16, exactly the number needed, counted a second time by the thread that runs the batch | `bun trials/teamwork-fa59b71/reach.ts <clone>` |
 | Plain OpenCode, three runs | [results](../trials/batch/README.md) | done: 3, 5 and 3 of 16 | match the findings to `key.ts` again, blind |
-| Prompt of issue 1280 in one conversation | same | one run stopped after its first wave, two not run | run three |
+| Prompt of issue 1280 in one conversation | same | one run stopped after its first wave; three more were run elsewhere, but their records are not here | run three |
 | Hidden bugs for the second batch | not public, see below | OpenCode, Hono and teamwork done; Agents SDK 58 of 132; Crush not started | run `later-fixes.py` again and compare |
 | Defects still open in opencode-teamwork-v2 | [issue 1436](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1436) | seven items added today, 42 in all, nobody has started on it | each item says how it was checked |
 
@@ -24,8 +24,8 @@ The findings and ledgers of the runs, and the lists of hidden bugs (encrypted), 
 
 ## What comes next
 
-1. **New reviewers.** Mend the five tests. One of them points to a real flaw: in a small file both hunters can lose the same check to planting, and then a real defect on that line cannot be charged. After that: README and DESIGN, a small paid check of the clerk (`reach.ts --clerk`, 12 or more), and a pull request.
-2. **Finish the first batch.** Three runs of the 1280 prompt in one conversation, then three of Ripper with the new reviewers, once with and once without telling readers about planted defects.
+1. **New reviewers.** Finish the review comments on pull request 4. The batch runs on the commit that comes out of it.
+2. **Finish the first batch.** Three runs of the 1280 prompt in one conversation (`run.sh`), three of Ripper with the new reviewers (`ripper.sh`), and a small check whether telling readers about planted defects changes what they find. Then match all findings blind (`match.ts`).
 3. **Decide by the rule.** The new reviewers have to find at least 10 of the 16 over three runs. If they do not, the second batch does not start.
 4. **Second batch,** on code nobody tuned on, with a mix of Muse Ember 1.1 and DeepSeek V4.1 Flash as a set-up of its own.
 

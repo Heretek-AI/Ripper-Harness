@@ -43,7 +43,23 @@ trials/batch/run.sh <repo> trials/batch/plain.md <out> opencode-go/muse-ember-1.
 
 The last two numbers are the limit in dollars and in minutes. `<repo>` needs its dependencies installed, no remote, and only its own history. The sandbox has no network. Its only way out is a socket to [`tap.ts`](tap.ts), which sets model and effort, holds the key, writes `ledger.tsv` (id, session, status, milliseconds, prompt, completion, dollars, cached, reasoning) and stops at the limit. Findings land in `<out>/FINDINGS.md`.
 
+[`ripper.sh`](ripper.sh) does the same for an audit by Ripper. Ripper has a sandbox of its own for commands that a model writes, so only the recording is added:
+
+```sh
+trials/batch/ripper.sh <ripper checkout> <repo> <out> opencode-go/muse-ember-1.1 max 8 4021 "" src/plugin/index.ts
+```
+
+The numbers are the limit in dollars and a free port. In place of `""` goes a file with more settings, for example `{"forewarn": false}`, or `{"seats": {"arbiter": "router/opencode-go/deepseek-v4.1-flash"}}` for a mix of models.
+
 For the prompt of issue 1280, put the text of [the issue](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1280) in front of [`p1280.md`](p1280.md). Two of these at a time are enough for four cores.
+
+## Match findings to the key
+
+```sh
+bun trials/batch/match.ts <out.json> plain-1=<FINDINGS.md> ripper-1=<report.json> ...
+```
+
+Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
 
 ## Hidden bugs from later fixes
 
