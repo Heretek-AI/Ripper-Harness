@@ -92,7 +92,8 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
       .slice(lines[0] - 1, lines[1])
       .join("\n")
     const finding: Finding = {
-      id: sha(`${file}${lines}${accusation.title}`).slice(0, 6),
+      // Two readers can say the same of the same lines, in the same words.
+      id: sha(`${file}${lines}${accusation.title}${findings.length}`).slice(0, 6),
       accusation,
       by,
       state: "accused",

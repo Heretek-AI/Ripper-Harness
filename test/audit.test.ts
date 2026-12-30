@@ -121,10 +121,11 @@ test("one defect charged twice is proven once", async () => {
     fixed: "OUT=blocked",
   }
   const twice: Script = function* () {
-    yield { calls: [charge(KNOWN[1]!), charge(again)] }
+    yield { calls: [charge(KNOWN[1]!), charge(KNOWN[1]!), charge(again)] }
   }
   await using s = await stand({ hunter: twice })
   const { findings } = await audit(s, { scope: ["src/vault.ts"] })
   expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
   expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
+  expect(new Set(findings.map((f) => f.id)).size).toBe(findings.length)
 })
