@@ -12,13 +12,13 @@ The cause in short: most missed defects are checks that nobody wrote. Ripper's r
 
 | What | Where | State | Check |
 |---|---|---|---|
-| Batch tools, first results | this branch, `trials/batch` | done | `bun run check`, then a run with a limit of $0.10 |
+| Batch tools, first results | [pull request 3](https://github.com/Heretek-AI/Ripper-Harness/pull/3), `trials/batch` | works, but SonarCloud's gate fails on `later-fixes.py` (dense script, fixed paths) | `bun run check`, then a run with a limit of $0.10 |
 | New reviewers | branch `claude/project-thread-gguw9q`, `e1af80d` | unfinished: 5 of 41 tests fail, no real model has run on them | `bun run check` |
 | Free check that defects reach a reviewer | same branch | 12 of 16, exactly the number needed | `bun trials/teamwork-fa59b71/reach.ts <clone>` |
 | Plain OpenCode, three runs | [results](../trials/batch/README.md) | done: 3, 5 and 3 of 16 | match the findings to `key.ts` again, blind |
 | Prompt of issue 1280 in one conversation | same | one run stopped after its first wave, two not run | run three |
 | Hidden bugs for the second batch | not public, see below | OpenCode, Hono and teamwork done; Agents SDK 58 of 132; Crush not started | run `later-fixes.py` again and compare |
-| Defects still open in opencode-teamwork-v2 | [issue 1436](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1436) | updated today, nobody has started on it | each item says how it was checked |
+| Defects still open in opencode-teamwork-v2 | [issue 1436](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1436) | seven items added today, 42 in all, nobody has started on it | each item says how it was checked |
 
 The findings and ledgers of the runs, and the lists of hidden bugs (encrypted), are in the project's shared folder under `batch-1`. The thread that ran the batch holds the passphrase. Without it, the lists can be made again from the public histories.
 
@@ -30,6 +30,8 @@ The findings and ledgers of the runs, and the lists of hidden bugs (encrypted), 
 4. **Second batch,** on code nobody tuned on, with a mix of Muse Ember 1.1 and DeepSeek V4.1 Flash as a set-up of its own.
 
 Plain OpenCode is now the number to beat, not only the 1280 prompt. It costs $0.07 to $0.28 a run, and Ripper has to earn a price ten times as high.
+
+Read the reasons in full in the plan document, which is private to its owner.
 
 About $1.10 of the agreed $90 is spent.
 
