@@ -58,7 +58,9 @@ export function objection(
   if (lines[1] - lines[0] > 60) return misquoted("Cite 60 lines or fewer. Point at the defect, not the file.")
   const cited = squash(all.slice(lines[0] - 1, lines[1]).join("\n"))
   if (squash(excerpt).length < 8 || !cited.includes(squash(excerpt)))
-    return misquoted(`The excerpt is not in ${file}:${lines.join("-")}. Copy the code exactly.`)
+    return misquoted(
+      `The excerpt is not in ${file}:${lines.join("-")}. Copy the code exactly. Those lines are:\n${all.slice(lines[0] - 1, lines[1]).join("\n")}`,
+    )
   const badProbe = strayFile(repro) ?? blurred(repro.bug, repro.fixed)
   if (badProbe) return inadmissible(badProbe)
   if (cure.start < 1 || cure.end < cure.start || cure.end > all.length)
