@@ -78,16 +78,29 @@ export interface Terminal {
 
 export function openRawTerminal(onKey: (key: Key) => void, onResize: () => void): Terminal {
   const { stdin, stdout } = process
+  // A character or a key can arrive in two pieces.
+  const decoder = new TextDecoder()
   let pending = ""
+  let held: Timer | undefined
   let closed = false
-  const onData = (data: Buffer) => {
-    const { keys, rest } = readKeys(pending + data.toString("utf8"))
+  const feed = (text: string) => {
+    const { keys, rest } = readKeys(text)
     pending = rest
     for (const key of keys) onKey(key)
+  }
+  const onData = (data: Buffer) => {
+    clearTimeout(held)
+    const text = pending + decoder.decode(data, { stream: true })
+    // Escape on its own is a key, and it is also how most other keys begin. Time tells them apart.
+    const start = /\x1bO?$/.exec(text)?.index ?? text.length
+    feed(text.slice(0, start))
+    pending += text.slice(start)
+    if (start < text.length && pending.length <= 2) held = setTimeout(() => feed(pending), 40)
   }
   const close = () => {
     if (closed) return
     closed = true
+    clearTimeout(held)
     stdin.off("data", onData)
     stdout.off("resize", onResize)
     process.off("exit", close)

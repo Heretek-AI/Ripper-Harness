@@ -24,12 +24,6 @@ const HISTORY =
 const CODE_EXT =
   /\.(tsx?|jsx?|[cm]?[jt]s|py|go|rs|java|rb|php|sh|json|ya?ml|toml|css|html|sql|vue|svelte|kt|swift|c|h|cpp|md)$/
 const PLACEHOLDER = /[<>{}$*…|]|\.\.\.|^~|^\/|:\/\/|^@|^(path|foo|bar|example|your)\b|\b(foo|my|your)[a-z-]*\b|AppName/i
-/** Names every runner answers to without a script being declared. */
-const BUILTIN = new Set([
-  "install", "i", "ci", "add", "remove", "publish", "pack", "init", "x", "exec", "dlx", "create", "link", "update", "upgrade", "login",
-  "whoami", "view", "audit", "outdated", "why", "info", "run", "pm", "test", "build", "version", "config", "cache", "workspace", "workspaces", "help",
-]) // biome-ignore format: one list
-
 export async function crossExamine(tree: Tree): Promise<Lie[]> {
   const docs = pathsOf(tree, "word").filter((path) => /\.(md|mdx|markdown)$/i.test(path) && !HISTORY.test(path))
   if (docs.length === 0) return []
@@ -128,6 +122,15 @@ async function gatherFacts(tree: Tree): Promise<Facts> {
   }
 }
 
+/** A link may hold a stray percent sign. */
+function decoded(link: string): string {
+  try {
+    return decodeURI(link)
+  } catch {
+    return link
+  }
+}
+
 function examine(doc: string, text: string, facts: Facts): Lie[] {
   const lies: Lie[] = []
   const seen = new Set<string>()
@@ -147,7 +150,7 @@ function examine(doc: string, text: string, facts: Facts): Lie[] {
   }
 
   for (const m of text.matchAll(/\]\((?!https?:|mailto:|#|<)([^)\s#?]+)[^)]*\)/g)) {
-    const target = decodeURI(m[1]!)
+    const target = decoded(m[1]!)
     if (PLACEHOLDER.test(target) || resolves(target.replace(/^\.\//, ""))) continue
     accuse(m.index, "link", target, "nothing at that path")
   }
@@ -169,7 +172,7 @@ function examine(doc: string, text: string, facts: Facts): Lie[] {
       accuse(m.at, "symbol", code, "that name appears nowhere in the code")
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )(npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)(?![\w/])/g)) {
       const script = run[2]!
-      if (facts.hasPackageJson && !/^-|\./.test(script) && !facts.scripts.has(script) && !BUILTIN.has(script))
+      if (facts.hasPackageJson && !/^-|\./.test(script) && !facts.scripts.has(script))
         accuse(m.at + run.index, "script", `${run[1]} run ${script}`, "no package.json declares that script")
     }
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )make\s+([a-z][\w-]*)/g))

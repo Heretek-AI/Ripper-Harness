@@ -88,7 +88,7 @@ const hunter: Script = function* (brief, { system }) {
         {
           name: "run",
           input: {
-            command: `cat > /tmp/try.ts <<'E'\n${known.check.replaceAll("../src/", "/tmp/bench/src/")}E\nbun /tmp/try.ts`,
+            command: `mkdir -p .repro && cat > .repro/try.ts <<'E'\n${known.check}E\nbun .repro/try.ts`,
           },
         },
       ],

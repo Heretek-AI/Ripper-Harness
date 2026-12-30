@@ -365,6 +365,7 @@ export function reckon(
   const disputed = findings.filter((f) => f.state === "disputed").length
   const caught = salt.filter((s) => s.caught).length
   const base = { proven, disputed, planted: salt.length, caught, lotsRead, lotsTotal, lies }
+  const untried = findings.filter((f) => f.state === "accused" || f.state === "on-trial").length
   const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lotsRead} of ${lotsTotal} lots were read by someone who found at least one.`
   const deliberate =
     disputed > 0 ? ` ${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
@@ -374,6 +375,7 @@ export function reckon(
       verdict: "guilty",
       because: `${proven} defect${proven === 1 ? "" : "s"} proven by running the code.${deliberate} ${share}`,
     }
+  if (untried > 0) return { ...base, verdict: "blind", because: `${untried} accusations never went to trial. ${share}` }
   if (salt.length === 0)
     return {
       ...base,

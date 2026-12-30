@@ -135,7 +135,7 @@ export function drawFrame(view: View, width: number, height: number, clock: numb
       }
       const drawn = drawEntry(entry, scene)
       rows.push(...drawn)
-      if (now - entry.born > settlesAfter(entry) && !(entry.kind === "plate" && state.run))
+      if (now - entry.born > settlesAfter(entry, drawn.length) && !(entry.kind === "plate" && state.run))
         kept.set(entry, { width, size, rows: drawn })
       else if (!calm) moving = true
     }
@@ -172,12 +172,14 @@ function drawComposer(canvas: Canvas, view: View, now: number): number {
   const { state, composer } = view
   const text = composer.text
   const wrapped = wrapInput(text, composer.cursor, width - 5)
-  const shown = wrapped.rows.slice(-6)
+  // The last six rows, or six from the cursor on when it is further up.
+  const above = Math.min(Math.max(0, wrapped.rows.length - 6), wrapped.y)
+  const shown = wrapped.rows.slice(above, above + 6)
   const top = height - shown.length - 3
   const focus = view.picked === undefined && view.open === undefined
   canvas.put(0, top, rule(width, focus ? mix(HUE.rule, HUE.blood, 0.45) : HUE.rule))
   for (const [i, row] of shown.entries()) {
-    canvas.put(1, top + 1 + i, line(i === 0 ? "›" : " ", ink(focus ? HUE.blood : HUE.soot, true)))
+    canvas.put(1, top + 1 + i, line(i + above === 0 ? "›" : " ", ink(focus ? HUE.blood : HUE.soot, true)))
     canvas.put(3, top + 1 + i, row)
   }
   if (text === "")
@@ -187,7 +189,7 @@ function drawComposer(canvas: Canvas, view: View, now: number): number {
       line(state.run ? "it is working. ctrl+c stops it" : "ask about the code, or / for a command", soot),
     )
   if (focus) {
-    const y = top + 1 + wrapped.y - (wrapped.rows.length - shown.length)
+    const y = top + 1 + wrapped.y - above
     const under = canvas.at(3 + wrapped.x, y)
     const beat = view.calm ? 1 : 0.65 + 0.35 * Math.sin(now / 260)
     canvas.put(3 + wrapped.x, y, [{ c: under?.c || " ", fg: HUE.void, bg: mix(HUE.gore, HUE.blood, beat) }])
@@ -384,13 +386,15 @@ function drawRail(
 }
 
 function drawMenu(canvas: Canvas, { commands, at }: NonNullable<View["menu"]>, foot: number): void {
-  const rows = commands.slice(0, Math.max(1, foot - 4))
+  const room = Math.max(1, foot - 4)
+  const skipped = Math.max(0, at - room + 1)
+  const rows = commands.slice(skipped, skipped + room)
   const across = Math.min(canvas.width - 2, 112)
   const top = foot - rows.length - 1
   canvas.fill(0, top, across + 2, rows.length + 1, HUE.slate)
   canvas.put(0, top, rule(across + 2, HUE.edge))
   for (const [i, c] of rows.entries()) {
-    const chosen = i === at
+    const chosen = i + skipped === at
     const usage = c.usage.length > 34 ? c.name : c.usage
     const row = fit(
       joined(

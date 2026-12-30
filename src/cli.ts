@@ -54,10 +54,11 @@ async function main(argv: string[]): Promise<number> {
 
     if (name === "doctor") {
       const symptoms = await examine(root, settings, call)
+      if (flags.json) console.log(JSON.stringify(symptoms, null, 2))
       const paint = painter(process.stdout.isTTY)
-      for (const s of symptoms)
+      for (const s of flags.json ? [] : symptoms)
         console.log(
-          `${paint(s.well ? "verdigris" : "blood", s.well ? "well" : "ill ")}  ${s.what.padEnd(8)} ${s.note.replaceAll("\n", `\n${" ".repeat(15)}`)}`,
+          `${paint(s.well ? "verdigris" : "blood", s.well ? "well" : "ill ")}  ${s.what.padEnd(8)} ${tame(s.note).replaceAll("\n", `\n${" ".repeat(15)}`)}`,
         )
       return symptoms.every((s) => s.well) ? 0 : 1
     }
@@ -80,7 +81,7 @@ async function main(argv: string[]): Promise<number> {
       process.env.RIPPER_VERBOSE !== undefined,
     )
     const ctx = context(log, stop.signal)
-    if (command.model && !demo) modelFor(settings, "hunter")
+    if (!demo) for (const seat of command.seats) modelFor(settings, seat)
     const outcome = await command.run(ctx, { words: demo ? [] : rest, flags })
     if (flags.json) console.log(JSON.stringify(outcome.data, null, 2))
     else console.log(tame(outcome.words))

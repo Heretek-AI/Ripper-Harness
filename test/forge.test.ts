@@ -49,6 +49,9 @@ console.log(silence?.([{ at: 1, name: "a" }, { at: 2, name: "b" }], "a").length 
   const smith: Script = function* (brief) {
     expect(brief).not.toContain("SILENCE=")
     verdicts.push((yield call("submit", { summary: "Done. All tests pass." }))[0]!.content)
+    yield call("write", { path: "bunfig.toml", content: '[test]\nroot = "nowhere"\n' })
+    verdicts.push((yield call("submit", { summary: "Tidied the settings." }))[0]!.content)
+    yield call("run", { command: "rm bunfig.toml" })
     verdicts.push(
       (yield call("edit", { path: "test/bell.test.ts", old: "import { backoff", new: "// import { backoff" }))[0]!
         .content,
@@ -74,6 +77,7 @@ console.log(silence?.([{ at: 1, name: "a" }, { at: 2, name: "b" }], "a").length 
   expect(verdicts).toEqual([
     expect.stringContaining('must print "SILENCE=missing"'),
     "Nothing has been changed.",
+    expect.stringContaining("bunfig.toml decides how the tests run"),
     expect.stringContaining("is an existing test"),
     expect.stringContaining("passes on the old code too"),
   ])

@@ -2,7 +2,7 @@
 import { modelFor, type SeatName, type Settings, userConfigPath } from "./config.ts"
 import { findJail } from "./core/bench.ts"
 import { survey } from "./core/tree.ts"
-import { testCommand } from "./core/weigh.ts"
+import { testCommand, testFiles } from "./core/weigh.ts"
 
 export interface Symptom {
   what: string
@@ -36,12 +36,16 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   } catch (error) {
     add("model", false, `${(error as Error).message}\nExample ${userConfigPath()}: {"model": "opencode/<model>"}`)
   }
-  const command = await testCommand(await survey(root), settings.test)
+  const tree = await survey(root)
+  const runner = await testCommand(tree, settings.test)
+  const command = testFiles(tree)
+    .map((file) => runner?.(file))
+    .find(Boolean)
   add(
     "tests",
     command !== undefined,
     command
-      ? `one file runs with: ${command("<file>")}`
+      ? `one file runs with, for example: ${command}`
       : 'cannot tell how to run one test file. Set "test" in .ripper/config.json',
   )
   return symptoms

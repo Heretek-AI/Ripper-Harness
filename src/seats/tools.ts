@@ -3,6 +3,7 @@
 import type { Bench } from "../core/bench.ts"
 import type { Probe } from "../core/probe.ts"
 import type { Accusation } from "../core/proof.ts"
+import { grep } from "./grep.ts"
 import { integer, type SeatTool, text } from "./run.ts"
 
 const LOOK_LINES = 500
@@ -65,16 +66,14 @@ export function search(bench: Bench, paths: string[]): SeatTool {
     },
     brief: (i) => `/${i.pattern}/${i.under ? ` in ${i.under}` : ""}`,
     async run(input) {
-      const pattern = new RegExp(text(input, "pattern"))
       const under = typeof input.under === "string" ? input.under.replace(/^\.\//, "") : ""
-      const hits: string[] = []
-      for (const path of paths) {
-        if (!path.startsWith(under)) continue
-        const lines = (await bench.read(path).catch(() => "")).split("\n")
-        for (const [i, line] of lines.entries())
-          if (pattern.test(line)) hits.push(`${path}:${i + 1}: ${line.trim().slice(0, 200)}`)
-        if (hits.length > HITS) return `${hits.slice(0, HITS).join("\n")}\n(more than ${HITS} hits; narrow the pattern)`
-      }
+      const files = await Promise.all(
+        paths
+          .filter((path) => path.startsWith(under))
+          .map(async (path) => ({ path, body: await bench.read(path).catch(() => "") })),
+      )
+      const hits = await grep(text(input, "pattern"), files, HITS)
+      if (hits.length > HITS) return `${hits.slice(0, HITS).join("\n")}\n(more than ${HITS} hits; narrow the pattern)`
       return hits.join("\n") || "No hits."
     },
   }
@@ -91,7 +90,7 @@ export function list(paths: string[]): SeatTool {
     },
     brief: (i) => String(i.under ?? "."),
     async run(input) {
-      const under = typeof input.under === "string" ? input.under.replace(/^\.\/?/, "") : ""
+      const under = typeof input.under === "string" ? input.under.replace(/^\.(\/|$)/, "") : ""
       const hits = paths.filter((p) => p.startsWith(under))
       return hits.length > 400
         ? `${hits.slice(0, 400).join("\n")}\n(${hits.length - 400} more)`

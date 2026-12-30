@@ -1,5 +1,6 @@
 // Any endpoint that speaks OpenAI's chat completions: OpenCode, OpenRouter,
 // DeepSeek, Ollama, LM Studio, vLLM and OpenAI itself.
+import { setTimeout as pause } from "node:timers/promises"
 import {
   type Call,
   type Conversation,
@@ -73,7 +74,12 @@ export function openaiModel(id: string, name: string, url: string, key: string |
         const calls: { id: string; name: string; args: string }[] = []
         const turn: Turn = { text: "", calls: [], stop: "done", usage: { input: 0, cached: 0, output: 0 } }
         let reasoning = ""
+        let whole = false
         for await (const data of events(response.body!)) {
+          if (data === "[DONE]") {
+            whole = true
+            continue
+          }
           const chunk = JSON.parse(data) as Chunk
           if (chunk.error) throw new ModelError(id, chunk.error.message ?? "the stream failed", true)
           if (chunk.usage) {
@@ -99,9 +105,11 @@ export function openaiModel(id: string, name: string, url: string, key: string |
             slot.name += part.function?.name ?? ""
             slot.args += part.function?.arguments ?? ""
           }
+          whole ||= Boolean(choice.finish_reason)
           if (choice.finish_reason === "length") turn.stop = "cut"
           if (choice.finish_reason === "content_filter") turn.stop = "refused"
         }
+        if (!whole) throw new ModelError(id, "the stream broke off before the answer was complete", true)
         const made = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${messages.length}_${i}` }))
         messages.push({
           role: "assistant",
@@ -159,7 +167,7 @@ async function post(
       response instanceof Error ? response.message : `HTTP ${response.status} ${(await response.text()).slice(0, 400)}`
     if (!transient || attempt > RETRIES) throw new ModelError(id, detail)
     const asked = response instanceof Response ? Number(response.headers.get("retry-after")) : 0
-    await Bun.sleep(asked > 0 ? Math.min(asked, 60) * 1000 : 500 * 2 ** attempt)
+    await pause(asked > 0 ? Math.min(asked, 60) * 1000 : 500 * 2 ** attempt, undefined, { signal })
   }
 }
 
@@ -171,7 +179,7 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<string>
     for (let at = buffer.indexOf("\n"); at !== -1; at = buffer.indexOf("\n")) {
       const line = buffer.slice(0, at).trim()
       buffer = buffer.slice(at + 1)
-      if (line.startsWith("data:") && !line.endsWith("[DONE]")) yield line.slice(5).trim()
+      if (line.startsWith("data:")) yield line.slice(5).trim()
     }
   }
 }

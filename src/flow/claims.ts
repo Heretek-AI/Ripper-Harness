@@ -32,7 +32,8 @@ const TRIES = 3
 export async function testClaims(ctx: RunContext, account: Account): Promise<Tested[]> {
   const { emit } = ctx
   emit({ type: "stage", stage: "claims", note: "splitting the account into claims" })
-  const claims = await split(ctx, account.text)
+  const made = await split(ctx, account.text)
+  const claims = made.slice(0, MAX_CLAIMS)
   if (claims.length === 0) {
     emit({ type: "note", tone: "plain", text: "The account makes no claim that running the code could contradict." })
     return []
@@ -44,28 +45,37 @@ export async function testClaims(ctx: RunContext, account: Account): Promise<Tes
   try {
     const head: RunContext = after ? { ...ctx, root: after, modules } : ctx
     const [headTree, baseTree] = await Promise.all([survey(head.root), survey(before)])
-    const tested: Tested[] = []
+    const tested: Tested[] = made
+      .slice(MAX_CLAIMS)
+      .map((claim) => ({ claim, state: "untested", note: `Only the first ${MAX_CLAIMS} claims are tested.` }))
+    for (const result of tested) emit({ type: "tested", tested: result })
     await inBatches(claims, ctx.settings.parallel, async (claim) => {
-      if (ctx.signal.aborted || ctx.budget.gone) return
-      const result = await tryClaim(
-        head,
-        headTree,
-        { ...ctx, root: before, modules },
-        baseTree,
-        claim,
-        claims.indexOf(claim) + 1,
-      )
+      const result: Tested =
+        ctx.signal.aborted || ctx.budget.gone
+          ? {
+              claim,
+              state: "untested",
+              note: ctx.budget.gone ? "The token budget ran out before its turn." : "Stopped.",
+            }
+          : await tryClaim(
+              head,
+              headTree,
+              { ...ctx, root: before, modules },
+              baseTree,
+              claim,
+              claims.indexOf(claim) + 1,
+            )
       tested.push(result)
       emit({ type: "tested", tested: result })
     })
-    return tested.sort((a, b) => claims.indexOf(a.claim) - claims.indexOf(b.claim))
+    return tested.sort((a, b) => made.indexOf(a.claim) - made.indexOf(b.claim))
   } finally {
     for (const dir of [before, after]) if (dir) await rm(dir, { recursive: true, force: true })
   }
 }
 
 async function split(ctx: RunContext, account: string): Promise<string[]> {
-  let claims: string[] = []
+  let claims: string[] | undefined
   const file: SeatTool = {
     name: "file",
     description: "File the claims. Call it once.",
@@ -81,7 +91,7 @@ async function split(ctx: RunContext, account: string): Promise<string[]> {
       return { content: "Filed.", ends: true }
     },
   }
-  await runSeat({
+  const end = await runSeat({
     ...voice(ctx),
     seat: "clerk",
     role: "clerk",
@@ -91,13 +101,8 @@ async function split(ctx: RunContext, account: string): Promise<string[]> {
     tools: [file],
     maxTurns: 4,
   })
-  if (claims.length > MAX_CLAIMS)
-    ctx.emit({
-      type: "note",
-      tone: "warn",
-      text: `${claims.length} claims were made. Only the first ${MAX_CLAIMS} are tested.`,
-    })
-  return claims.slice(0, MAX_CLAIMS)
+  if (!claims) throw new Error(`The account was never split into claims, so nothing was tested (${end}).`)
+  return claims
 }
 
 const voice = ({ budget, signal, emit }: RunContext) => ({ budget, signal, emit })
@@ -143,15 +148,23 @@ async function tryClaim(
         return again(`It printed neither or both of the two outcomes.\n${shown(now.receipt)}`)
       if (!(await steady(now, async () => says(await fire(probe, on(head, headTree))) === says(now))))
         return again("It gave different answers on the same code.")
-      if (says(now)) {
-        const twin = await fire(
-          probe,
-          on(head, headTree, (path, body) => twinOf(path, body) ?? body),
-        )
-        if (!twin.said(holds))
-          return again("The answer changed when the source was only reformatted. Run the code; do not search its text.")
-      }
+      const twin = await fire(
+        probe,
+        on(head, headTree, (path, body) => twinOf(path, body) ?? body),
+      )
+      if (says(twin) !== says(now))
+        return again("The answer changed when the source was only reformatted. Run the code; do not search its text.")
       const then = await fire(probe, on(base, baseTree))
+      if (says(now) && says(then) === undefined) {
+        result = {
+          claim,
+          state: "untested",
+          note: "True now, but the test gives no answer on the version before, so it cannot say what the change did.",
+        }
+        return again(
+          `On the version before the change it printed neither or both of the two outcomes. Make it print "${fails}" there, even where what it calls does not exist yet.\n${shown(then.receipt)}`,
+        )
+      }
       result = !says(now)
         ? { claim, state: "false", note: `It printed "${fails}".`, probe }
         : says(then)

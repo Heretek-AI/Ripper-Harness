@@ -6,6 +6,7 @@ import { type Accusation, prove, type Ruling } from "../src/core/proof.ts"
 import { veil } from "../src/core/veil.ts"
 import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge } from "../src/demo/script.ts"
+import { ask } from "../src/flow/ask.ts"
 import { readAccusation } from "../src/seats/tools.ts"
 import { stand } from "./reliquary.ts"
 
@@ -90,10 +91,61 @@ test("what a command leaves behind leads nowhere outside its bench", async () =>
   }
 })
 
-test("code cannot hide from the readers in a comment that a browser ends early", () => {
-  const page = "<!-- fine --!><script>steal()</script><!-- fine --><p>shown</p><!--> <b>shown</b> <!-- never closed"
-  const { text } = veil("page.html", page)
-  expect(text.trim().replace(/ +/g, " ")).toBe("<script>steal()</script> <p>shown</p> <b>shown</b>")
+test("a repro that only searches the text is caught in a language nothing here can compile", async () => {
+  await using s = await stand()
+  const body = "def is_live(age, limit):\n    return age <= limit\n"
+  await s.write("live.py", body)
+  const words = { bug: "LIVE=late", fixed: "LIVE=right" }
+  const verdict = async (command: string) =>
+    prove(
+      {
+        ...honest,
+        file: "live.py",
+        lines: [2, 2],
+        excerpt: "return age <= limit",
+        cure: { start: 2, end: 2, text: "    return age < limit" },
+        repro: { ...words, files: [], command },
+      },
+      body,
+      (rewrite) => Bench.raise({ root: s.root, paths: ["live.py"], jail: findJail(true), ...(rewrite && { rewrite }) }),
+    )
+  const asks = `python3 -c "import live; print('${words.bug}' if live.is_live(1, 1) else '${words.fixed}')"`
+  expect(await verdict(asks)).toMatchObject({ ruling: "proven" })
+  const greps = `grep -q "age <= limit" live.py && echo ${words.bug} || echo ${words.fixed}`
+  expect(await verdict(greps)).toMatchObject({ ruling: "reads-text" })
+})
+
+test("a seat cannot have the harness read for it what lies outside the project", async () => {
+  const said: string[] = []
+  await using s = await stand({
+    *oracle() {
+      const outside = `../${"../".repeat(12)}etc/passwd`
+      said.push((yield { calls: [{ name: "testimony", input: { path: outside } }] })[0]!.content)
+      const cite = { file: outside, lines: [1, 1], excerpt: "root:x:0:0:" }
+      yield { calls: [{ name: "answer", input: { statements: [{ text: "It is there.", cite }] } }] }
+    },
+  })
+  expect(await ask(s, "Who is there?")).toMatchObject([{ backing: "rust" }])
+  expect(said[0]).toContain("There is no")
+})
+
+/** What is a comment, and what only looks like one. A gap stands for everything withheld. */
+const PAGES: [path: string, text: string, left: string][] = [
+  [
+    "page.html",
+    "<!-- fine --!><script>steal()</script><!-- fine --><p>shown</p><!--> <b>shown</b> <!-- never closed",
+    "<script>steal()</script> <p>shown</p> <b>shown</b>",
+  ],
+  ["button.html", '<a title="<!--">run()</a><!-- safe -->', '<a title="<!--">run()</a>'],
+  ["bell.vue", "<script>\nring() // audited\n</script>", "<script>\nring() \n</script>"],
+  ["bell.rs", "/* a /* b */ safe */ ring();", "ring();"],
+  ["bell.sh", "ring 'a\n# data' # tested", "ring 'a\n# data'"],
+  ["bell.ts", "const n = of / 2 // checked", "const n = of / 2"],
+]
+
+test.each(PAGES)("%s hides no code in a comment, and no comment in code", (path, page, left) => {
+  const { text } = veil(path, page)
+  expect(text.trim().replace(/ +/g, " ")).toBe(left)
   expect(text).toHaveLength(page.length)
 })
 

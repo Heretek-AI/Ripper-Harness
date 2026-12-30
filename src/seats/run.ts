@@ -59,15 +59,21 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const closer = tools.at(-1)!.name
   let nudges = 0
   try {
+    if (budget.gone) return finish("spent", "the token budget ran out")
     let turn: Turn = await conversation.say(options.brief)
     for (let n = 1; ; n++) {
       budget.add(turn.usage)
       emit({ type: "usage", usage: turn.usage, model: model.id })
       if (turn.stop === "refused") return finish("refused", "the provider's safety filter stopped it")
-      if (budget.gone) return finish("spent", "the token budget ran out")
-      if (n >= maxTurns) return finish("spent", `used all ${maxTurns} turns without calling ${closer}`)
+      // What a turn asked for is paid for, so it is carried out before anybody looks at the budget.
+      const over = () => {
+        if (budget.gone) return finish("spent", "the token budget ran out")
+        return n >= maxTurns ? finish("spent", `used all ${maxTurns} turns without calling ${closer}`) : undefined
+      }
       if (turn.calls.length === 0) {
         if (++nudges > 2) return finish("silent", `stopped without calling ${closer}`)
+        const stopped = over()
+        if (stopped) return stopped
         turn = await conversation.say(
           `Text on its own goes nowhere. Continue with a tool, or call ${closer} if you are finished.`,
         )
@@ -92,9 +98,12 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
             : { ends: false, failed: false, ...outcome }
         emit({ type: "tool", seat, name: call.name, brief: tool.brief(call.input), ...(failed && { failed }) })
         results.push({ id: call.id, content, ...(failed && { failed }) })
-        ended ||= ends
+        ended = ends
+        if (ended) break
       }
       if (ended) return finish("closed", "rested")
+      const stopped = over()
+      if (stopped) return stopped
       const left = maxTurns - n
       turn = await conversation.answer(
         results,

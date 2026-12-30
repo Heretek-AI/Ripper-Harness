@@ -8,7 +8,7 @@ import { appendFile, mkdir, readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { Bench, type Jail, type Receipt } from "./bench.ts"
 import { defectsIn } from "./mutate.ts"
-import { fire, type Probe, steady } from "./probe.ts"
+import { fire, type Probe, steady, strayFile } from "./probe.ts"
 import { intact, type Sealed, seal } from "./seal.ts"
 import { sha, type Tree } from "./tree.ts"
 
@@ -130,13 +130,15 @@ export class Ledger {
   }
 
   /** Runs a claim's probe on a clean bench, then checks that the probe is able to fail. */
-  async reforge(claim: Claim, tree: Tree, jail: Jail | undefined): Promise<Holding> {
+  async reforge(claim: Claim, tree: Tree, jail: Jail | undefined, signal?: AbortSignal): Promise<Holding> {
     const { probe } = claim
     if (claim.foreign && jail !== "bwrap")
       throw new Error("This question came with the repository, and so did its command. It only runs in a sandbox.")
     const paths = tree.files.map((f) => f.path)
     const run = (rewrite?: (path: string, text: string) => string) =>
-      fire(probe, () => Bench.raise({ root: tree.root, paths, jail, ...(rewrite && { rewrite }) }))
+      fire(probe, () =>
+        Bench.raise({ root: tree.root, paths, jail, ...(signal && { signal }), ...(rewrite && { rewrite }) }),
+      )
     const holds = async (rewrite?: (path: string, text: string) => string) => (await run(rewrite)).said(probe.expect)
     const first = await run()
     const held = first.said(probe.expect) && (await steady(first, holds))
@@ -183,7 +185,9 @@ export class Ledger {
   private async append(entry: Entry): Promise<void> {
     this.entries.push(entry)
     await mkdir(dirname(this.path), { recursive: true })
-    await appendFile(this.path, `${JSON.stringify(seal(entry))}\n`)
+    // Somebody may have edited the file and left its last line open.
+    const open = !/(^|\n)$/.test(await readFile(this.path, "utf8").catch(() => ""))
+    await appendFile(this.path, `${open ? "\n" : ""}${JSON.stringify(seal(entry))}\n`)
   }
 }
 
@@ -212,7 +216,9 @@ const isClaim = (value: Partial<Claim>): value is Claim =>
   [value.id, value.question, value.probe?.command, value.probe?.expect].every((v) => typeof v === "string") &&
   Array.isArray(value.deps) &&
   value.deps.every((path) => typeof path === "string") &&
-  typeof value.probe?.files === "object"
+  Array.isArray(value.probe?.files) &&
+  value.probe.files.every((file) => typeof file?.path === "string" && typeof file.content === "string") &&
+  strayFile(value.probe) === undefined
 
 function parse(line: string): (Entry & { seal?: string }) | undefined {
   try {

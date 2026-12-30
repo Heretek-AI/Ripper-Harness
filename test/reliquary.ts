@@ -11,6 +11,9 @@ import type { Event } from "../src/flow/events.ts"
 import { type Script, scriptedModel } from "../src/model/scripted.ts"
 import { Budget } from "../src/seats/run.ts"
 
+// Whoever runs the tests has settings of their own.
+process.env.XDG_CONFIG_HOME = join(tmpdir(), "ripper-test-no-config")
+
 export interface Stand extends RunContext, AsyncDisposable {
   events: Event[]
   write: (path: string, body: string) => Promise<unknown>

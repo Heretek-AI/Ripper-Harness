@@ -133,7 +133,9 @@ export class Bench {
 
   read = async (path: string): Promise<string> => readFile(await this.at(path), "utf8")
 
-  async write(path: string, content: string): Promise<void> {
+  bytes = async (path: string): Promise<Uint8Array> => readFile(await this.at(path))
+
+  async write(path: string, content: string | Uint8Array): Promise<void> {
     const to = await this.at(path)
     await mkdir(dirname(to), { recursive: true })
     await writeFile(to, content)

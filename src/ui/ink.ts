@@ -110,7 +110,8 @@ export function fit(content: Line, width: number, ink: Ink = {}): Line {
 export const spread = (left: Line, right: Line, width: number): Line =>
   [...fit(left, Math.max(0, width - right.length)), ...right].slice(0, width)
 
-export function wrap(text: string, width: number, ink: Ink = {}): Line[] {
+export function wrap(text: string, room: number, ink: Ink = {}): Line[] {
+  const width = Math.max(1, room)
   const out: Line[] = []
   for (const paragraph of text.split("\n")) {
     let row: Line = []

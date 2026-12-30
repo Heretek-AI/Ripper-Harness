@@ -11,7 +11,7 @@ import { blurred, fire, type Probe, shown, strayFile } from "../core/probe.ts"
 import { type Accusation, applyCure } from "../core/proof.ts"
 import { stateDir } from "../core/seal.ts"
 import { kindOf, pathsOf, sha, survey, type Tree } from "../core/tree.ts"
-import { targetsOf, testCommand, testFiles, weighTests } from "../core/weigh.ts"
+import { passCount, rigged, testCommand, testFiles, weighTests, witnesses } from "../core/weigh.ts"
 import { EXAMINER, SMITH } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { list, look, PROBE_SCHEMA, readProbe, rest, run, search } from "../seats/tools.ts"
@@ -39,7 +39,7 @@ interface Check {
   undone: string
 }
 
-type Changes = Map<string, string | undefined>
+type Changes = Map<string, Uint8Array | undefined>
 
 const ROUNDS = 4
 
@@ -251,7 +251,7 @@ async function changesIn(bench: Bench, tree: Tree): Promise<Changes> {
   const left = new Set(await bench.files(new Set(before.keys())))
   for (const path of left) {
     if (path.startsWith(".repro/")) continue
-    const body = await bench.read(path)
+    const body = await bench.bytes(path)
     if (before.get(path) !== sha(body)) changes.set(path, body)
   }
   for (const path of before.keys()) if (!left.has(path)) changes.set(path, undefined)
@@ -277,6 +277,8 @@ async function judge(
   const added = [...changes.keys()].filter((path) => !known.has(path) && isTest(path))
   if (added.length > 1)
     gate("at most one new test file", false, `You added ${added.length}. Keep the one that would catch the most.`)
+  for (const path of await rigged(tree, changes))
+    gate("what runs the tests is untouched", false, `${path} decides how the tests run. Put that part back.`)
   if (gates.length > 0) return gates
 
   const old = () => Bench.raise({ ...ground(ctx), paths })
@@ -299,29 +301,35 @@ async function judge(
   }
 
   const command = await testCommand(tree, ctx.settings.test)
-  if (!command) return gates
   for (const path of added) await tryNewTest(path)
-  await compareSuite()
+  if (command) await compareSuite()
   return gates
 
   /** A new test stays only if it fails without the change and notices a defect planted in the code it covers. */
   async function tryNewTest(path: string): Promise<void> {
-    const onOld = await old()
-    await onOld.write(path, changes.get(path)!)
-    const before = await onOld.run(command!(path), 120_000)
-    await onOld.dispose()
-    if (before.exit === 0)
-      return void gate(
-        `new test ${path}`,
-        false,
-        "It passes on the old code too, so it does not test your change. Delete it or make it bite.",
-      )
     const bench = await patched()
     try {
-      const [weighed] = await weighTests(await survey(bench.dir, await bench.files(new Set(paths))), {
+      // The runner is told apart anew, because this file was not there to be looked at before.
+      const now = await survey(bench.dir, await bench.files(new Set(paths)))
+      const anew = await testCommand(now, ctx.settings.test)
+      const run = anew?.(path)
+      if (!anew || !run)
+        return void gate(`new test ${path}`, false, "Nothing here can run it. Write it for the project's own runner.")
+      const onOld = await old()
+      await onOld.write(path, changes.get(path)!)
+      const before = await onOld.run(run, 120_000)
+      await onOld.dispose()
+      if (before.exit === 0)
+        return void gate(
+          `new test ${path}`,
+          false,
+          "It passes on the old code too, so it does not test your change. Delete it or make it bite.",
+        )
+      const [weighed] = await weighTests(now, {
         jail: ctx.jail,
+        signal: ctx.signal,
         modules: ctx.modules ?? ctx.root,
-        command: command!,
+        command: anew,
         scope: [path],
       })
       const bites = weighed?.weight === "load-bearing"
@@ -337,23 +345,22 @@ async function judge(
     }
   }
 
-  /** Runs every test that reaches a changed file, or names no file at all, before and after. */
+  /** Runs every test that could notice the change, before and after. */
   async function compareSuite(): Promise<void> {
-    const suite: string[] = []
-    for (const test of testFiles(tree)) {
-      const targets = await targetsOf(tree, test)
-      if (targets.length === 0 || targets.some((target) => changes.has(target))) suite.push(test)
-    }
+    const all = testFiles(tree).filter((test) => command!(test))
+    const suite = await witnesses(tree, all, new Set(changes.keys()))
     if (suite.length === 0) return
     const broken: string[] = []
     const enshrined: string[] = []
     let last = ""
     await inBatches(suite, ctx.settings.parallel, async (test) => {
       const passes = async (raise: () => Promise<Bench>) =>
-        (await fire({ command: command!(test), files: [] }, raise, 120_000)).receipt
-      if ((await passes(old)).exit !== 0) return
+        (await fire({ command: command!(test)!, files: [] }, raise, 120_000)).receipt
+      const before = await passes(old)
+      if (before.exit !== 0) return
       const after = await passes(() => patched())
-      if (after.exit === 0) return
+      // Code can end the process early and take the tests with it, so a good exit is not enough.
+      if (after.exit === 0 && (passCount(after) ?? 0) >= (passCount(before) ?? 0)) return
       // If the accuser's own cure breaks the test as well, the test was demanding the defect.
       const cured = () =>
         Bench.raise({
@@ -373,7 +380,7 @@ async function judge(
       gate(
         "no test that passed now fails",
         true,
-        `${kept === 1 ? "1 test file reaches" : `${kept} test files reach`} the change.`,
+        `Ran the ${kept} of ${all.length} test files that could notice the change.`,
       )
     for (const test of enshrined)
       gate(
@@ -416,6 +423,7 @@ async function diff(root: string, changes: Changes): Promise<string> {
         [
           "git",
           "diff",
+          "--binary",
           "--no-index",
           "--no-color",
           "--no-ext-diff",

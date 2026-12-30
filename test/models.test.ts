@@ -109,6 +109,8 @@ test("messages: a call without its required input does not run, and the transcri
   expect(first.usage).toEqual({ input: 7, cached: 9, output: 8 })
   const second = await conversation.answer([{ id: "t", content: "send it again", failed: true }])
   expect(second.calls[0]).toEqual({ id: "t", name: "look", input: { path: "x.ts" } })
+  expect(asked[1]!.body.messages).toHaveLength(3)
+  expect(asked[1]!.body.messages[1]).toMatchObject({ role: "assistant" })
   expect(asked[1]!.body.messages.slice(0, 1)).toEqual(asked[0]!.body.messages)
   expect(asked[1]!.body.messages.at(-1)).toEqual({
     role: "user",

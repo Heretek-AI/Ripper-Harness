@@ -1,6 +1,7 @@
 // Every command, once. The shell and the terminal UI both run this table, so
 // `ripper audit src` and `/audit src` cannot drift apart.
 import { parseArgs } from "node:util"
+import type { SeatName } from "./config.ts"
 import { Ledger } from "./core/ledger.ts"
 import { ask } from "./flow/ask.ts"
 import { audit, lastReport } from "./flow/audit.ts"
@@ -24,8 +25,8 @@ export interface Command {
   name: string
   usage: string
   help: string
-  /** Needs a language model. */
-  model: boolean
+  /** The seats it fills. Each needs a language model. */
+  seats: SeatName[]
   run: (ctx: RunContext, args: Args) => Promise<Outcome>
 }
 
@@ -65,7 +66,7 @@ export const COMMANDS: Command[] = [
     name: "audit",
     usage: "audit [paths] [--lots N]",
     help: "Hunt for defects blind, prove them by running them, and grade the readers",
-    model: true,
+    seats: ["hunter", "confronter", "arbiter"],
     async run(ctx, { words, flags }) {
       const lots = flags.lots === undefined ? undefined : Number(flags.lots)
       if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
@@ -78,7 +79,7 @@ export const COMMANDS: Command[] = [
     name: "claims",
     usage: "claims --pr N | --range a..b | --file note.md --range a..b",
     help: "Test what a pull request, a commit or a handoff note says about itself",
-    model: true,
+    seats: ["clerk", "inquisitor"],
     async run(ctx, { flags }) {
       if (flags.pr === undefined && flags.range === undefined)
         throw new Misuse("Name the change: --pr 12, or --range main..HEAD.")
@@ -100,19 +101,29 @@ export const COMMANDS: Command[] = [
     name: "tests",
     usage: "tests [paths]",
     help: "Find out which tests can fail at all",
-    model: false,
+    seats: [],
     async run(ctx, { words }) {
       const weighed = await checkTests(ctx, words)
       const dead = weighed.filter((w) => w.weight === "dead-weight")
       const shadowed = weighed.filter((w) => w.weight === "shadowed")
+      const failing = weighed.filter((w) => w.weight === "failing").length
+      const unweighed = weighed.filter((w) => w.weight === "unweighed").length
+      const judged = weighed.length - failing - unweighed
       const lines = [...dead, ...shadowed].reduce((sum, w) => sum + w.lines, 0)
-      return {
-        exit: dead.length > 0 || weighed.some((w) => w.weight === "failing") ? 1 : 0,
-        data: weighed,
-        words:
-          dead.length + shadowed.length === 0
+      const verdict =
+        judged === 0
+          ? "No test could be weighed."
+          : dead.length + shadowed.length === 0
             ? "Every test weighed here catches something the others miss."
-            : `${count(dead.length, "test file")} caught nothing and ${shadowed.length} caught nothing new: ${lines} lines you could cut.`,
+            : `${count(dead.length, "test file")} caught nothing and ${shadowed.length} caught nothing new: ${lines} lines you could cut.`
+      return {
+        exit: dead.length > 0 || failing > 0 ? 1 : judged === 0 ? 2 : 0,
+        data: weighed,
+        words: [
+          verdict,
+          ...(failing > 0 ? [`${count(failing, "test file")} failed on the code as it is.`] : []),
+          ...(unweighed > 0 ? [`${count(unweighed, "test file")} could not be weighed.`] : []),
+        ].join(" "),
       }
     },
   },
@@ -120,7 +131,7 @@ export const COMMANDS: Command[] = [
     name: "docs",
     usage: "docs",
     help: "Check documents against the repository, without a model",
-    model: false,
+    seats: [],
     async run(ctx) {
       const lies = await checkDocs(ctx)
       return {
@@ -137,7 +148,7 @@ export const COMMANDS: Command[] = [
     name: "ledger",
     usage: "ledger [--reforge]",
     help: "Show what is still known, or put every rusted answer to the code again",
-    model: false,
+    seats: [],
     async run(ctx, { flags }) {
       const holdings = await checkLedger(ctx, flags.reforge === true)
       const tally = (temper: string) => holdings.filter((h) => h.temper === temper).length
@@ -155,7 +166,7 @@ export const COMMANDS: Command[] = [
     name: "ask",
     usage: 'ask "question"',
     help: "Ask about the code. Every statement in the answer shows what backs it",
-    model: true,
+    seats: ["oracle"],
     async run(ctx, { words }) {
       if (words.length === 0) throw new Misuse("Ask something.")
       const statements = await ask(ctx, words.join(" "))
@@ -174,7 +185,7 @@ export const COMMANDS: Command[] = [
     name: "fix",
     usage: "fix <id>",
     help: "Repair a proven defect in a copy, and hand over the patch",
-    model: true,
+    seats: ["smith"],
     async run(ctx, { words }) {
       const report = await lastReport(ctx.root)
       const proven = report?.findings.filter((f) => f.state === "proven" || f.state === "disputed") ?? []
@@ -192,7 +203,7 @@ export const COMMANDS: Command[] = [
     name: "build",
     usage: 'build "task"',
     help: "Write the checks first, then the code, then audit the result",
-    model: true,
+    seats: ["inquisitor", "smith", "hunter", "confronter", "arbiter"],
     async run(ctx, { words }) {
       if (words.length === 0) throw new Misuse("Say what to build.")
       return handOver(await build(ctx, words.join(" ")))
@@ -202,7 +213,7 @@ export const COMMANDS: Command[] = [
     name: "apply",
     usage: "apply <id>",
     help: "Put a patch from fix or build into your tree",
-    model: false,
+    seats: [],
     async run(ctx, { words }) {
       const patch = Bun.file(patchPath(ctx.root, words[0] ?? ""))
       if (!/^[0-9a-f]+$/.test(words[0] ?? "") || !(await patch.exists()))
@@ -215,7 +226,7 @@ export const COMMANDS: Command[] = [
     name: "decree",
     usage: 'decree ["text"]',
     help: "State something no agent may question, or list what you have stated",
-    model: false,
+    seats: [],
     async run(ctx, { words }) {
       const ledger = await Ledger.open(ctx.root)
       if (words.length > 0) await ledger.decree(words.join(" "))

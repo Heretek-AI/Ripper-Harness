@@ -15,7 +15,10 @@ export async function checkDocs({ root, emit }: Modeless): Promise<Lie[]> {
   return lies
 }
 
-export async function checkTests({ root, jail, settings, emit }: Modeless, scope: string[] = []): Promise<Weighed[]> {
+export async function checkTests(
+  { root, jail, settings, signal, emit }: Modeless,
+  scope: string[] = [],
+): Promise<Weighed[]> {
   emit({ type: "stage", stage: "weigh", note: "planting defects and watching which tests notice" })
   const tree = await survey(root)
   const command = await testCommand(tree, settings.test)
@@ -25,6 +28,7 @@ export async function checkTests({ root, jail, settings, emit }: Modeless, scope
     )
   return weighTests(tree, {
     jail,
+    signal,
     command,
     scope,
     parallel: settings.parallel,
@@ -56,7 +60,7 @@ export async function checkLedger(
   await inBatches(holdings, settings.parallel, async (holding) => {
     if (signal.aborted) return
     const stale = holding.temper === "rusted" || (holding.temper === "hearsay" && !holding.strike)
-    const now = reforge && stale ? await ledger.reforge(holding.claim, tree, jail) : holding
+    const now = reforge && stale ? await ledger.reforge(holding.claim, tree, jail, signal) : holding
     holdings[holdings.indexOf(holding)] = now
     emit({ type: "holding", holding: now })
   })

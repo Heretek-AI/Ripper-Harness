@@ -108,11 +108,13 @@ export async function openTerminal({ root, settings, demo, context }: TerminalOp
         ctx,
         name === "ask" ? { words: [words.replace(/^\/ask\s+/, "")], flags: {} } : readArgs(rest),
       )
-      const spoken = state.entries.at(-1)?.kind === "reckoning"
+      // An audit's verdict has said it all. The audit inside a build has not.
+      const spoken = name === "audit" && state.entries.at(-1)?.kind === "reckoning"
       if (running.signal.aborted) say("Stopped.", "warn")
       else if (!spoken) say(outcome.words, outcome.exit === 0 ? "plain" : "warn")
     } catch (error) {
-      say((error as Error).message, "bad")
+      if (running.signal.aborted) say("Stopped.", "warn")
+      else say((error as Error).message, "bad")
     } finally {
       running = undefined
       delete state.run

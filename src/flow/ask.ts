@@ -24,8 +24,11 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     const probe = { ...readProbe(input), expect: text(input, "expect") }
     const bad = strayFile(probe)
     if (bad) throw new Error(bad)
+    if (probe.expect.trim() === "") throw new Error("`expect` must be something the command prints.")
     return probe
   }
+  // This code reads the real machine, so a path a model gives has to be one of the project's own.
+  const surveyed = (path: string) => tree.files.some((f) => f.path === path)
   let statements: Statement[] = []
 
   const back = async (value: unknown): Promise<Statement> => {
@@ -41,13 +44,16 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     if (input.cite) {
       const cite = object(input.cite, "cite")
       const file = text(cite, "file")
-      const [from, to] = Array.isArray(cite.lines) ? cite.lines.map(Number) : []
+      const [from = 0, to = from] = Array.isArray(cite.lines) ? cite.lines.map(Number) : []
+      if (!surveyed(file)) return { text: said, backing: "rust", note: `there is no ${file}` }
+      if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 1 && to >= from))
+        return { text: said, backing: "rust", note: `${from}-${to} is not a range of lines` }
       const body = await Bun.file(join(tree.root, file))
         .text()
         .catch(() => "")
       const quoted = veil(file, body)
         .text.split("\n")
-        .slice((from ?? 1) - 1, to ?? from)
+        .slice(from - 1, to)
         .join("\n")
       const squash = (s: string) => s.replace(/\s+/g, "")
       const excerpt = squash(text(cite, "excerpt"))
@@ -123,7 +129,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     brief: (i) => String(i.question),
     async run(input) {
       const deps = Array.isArray(input.deps) ? input.deps.map(String) : []
-      const missing = deps.find((path) => !tree.files.some((f) => f.path === path))
+      const missing = deps.find((path) => !surveyed(path))
       if (missing || deps.length === 0)
         return {
           content: missing ? `${missing} does not exist.` : "Name the files the answer depends on.",
@@ -135,7 +141,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
         probe: probeOf(input.probe),
         by: "oracle",
       })
-      const holding = await ledger.reforge(claim, tree, ctx.jail)
+      const holding = await ledger.reforge(claim, tree, ctx.jail, ctx.signal)
       emit({ type: "holding", holding })
       if (holding.temper === "forged") return "Forged. It held, and the command noticed a planted defect."
       return {
@@ -157,7 +163,7 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     async run(input) {
       const known = ledger.holdings(tree).find((h) => h.claim.id === text(input, "id"))
       if (!known) return { content: "There is no such question.", failed: true }
-      const now = await ledger.reforge(known.claim, tree, ctx.jail)
+      const now = await ledger.reforge(known.claim, tree, ctx.jail, ctx.signal)
       emit({ type: "holding", holding: now })
       return now.temper === "forged" ? printed(now) : "It prints something else now. Find out for yourself."
     },
@@ -169,7 +175,8 @@ export async function ask(ctx: RunContext, question: string, earlier: string[] =
     schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
     brief: (i) => String(i.path),
     async run(input) {
-      const path = text(input, "path")
+      const path = text(input, "path").replace(/^\.\//, "")
+      if (!surveyed(path)) return { content: `There is no ${path}.`, failed: true }
       const said = await testimonyFor(tree, { id: "", files: [{ path, lines: 0 }], lines: 0, risk: 0 })
       return said.map((s) => `[${s.file}:${s.line}] ${s.text}`).join("\n") || "Nobody has said anything about it."
     },
