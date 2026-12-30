@@ -26,7 +26,7 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
     emit({ type: "finding", finding })
     const known = provenIn(findings, finding)
     // Asking a few neighbours takes seconds. Finding the same way in again takes a seat many turns.
-    const same = await firstWhere(known.slice(0, 5), (earlier) => cures(finding, earlier, raise))
+    const same = await firstOf(known.slice(0, 5), 1, (earlier) => cures(finding, earlier, raise))
     if (same) fold(finding, same)
     else await tryOne(ctx, tree, finding, known[0], raise)
     emit({ type: "finding", finding })
@@ -35,7 +35,9 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
   // Two that were tried at the same time could not know of each other.
   const proven = findings.filter((f) => f.state === "proven")
   for (const [i, later] of proven.entries()) {
-    const same = await firstWhere(provenIn(proven.slice(0, i), later), (earlier) => cures(earlier, later, raise))
+    emit({ type: "progress", done: i, total: proven.length, what: "proven defects compared" })
+    const earlier = provenIn(proven.slice(0, i), later)
+    const same = await firstOf(earlier, ctx.settings.parallel, (one) => cures(one, later, raise))
     if (!same) continue
     fold(later, same)
     emit({ type: "finding", finding: later })
@@ -60,9 +62,13 @@ function fold(finding: Finding, into: Finding): void {
   finding.reason = `Same defect as ${into.id}: curing one cures the other.`
 }
 
-async function firstWhere<T>(items: T[], holds: (item: T) => Promise<boolean>): Promise<T | undefined> {
-  for (const item of items) if (await holds(item)) return item
-  return undefined
+/** The first that holds, asking several at once. Every question runs a repro, and there can be thousands. */
+async function firstOf<T>(items: T[], atOnce: number, holds: (item: T) => Promise<boolean>): Promise<T | undefined> {
+  const held = new Set<T>()
+  await inBatches(items, atOnce, async (item) => {
+    if (held.size === 0 && (await holds(item))) held.add(item)
+  })
+  return items.find((item) => held.has(item))
 }
 
 async function tryOne(
