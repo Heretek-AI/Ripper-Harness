@@ -162,9 +162,15 @@ export function twinOf(path: string, text: string, lines: [number, number] = [1,
   return kept === text ? undefined : kept
 }
 
+const READERS: Record<string, ((text: string) => unknown) | undefined> = {
+  toml: Bun.TOML.parse,
+  yaml: Bun.YAML.parse,
+  yml: Bun.YAML.parse,
+}
+
 /** Whether two files say the same, as far as anything here can read them. */
 function sameData(path: string, a: string, b: string): boolean {
-  const read = path.endsWith(".toml") ? Bun.TOML.parse : /\.ya?ml$/.test(path) ? Bun.YAML.parse : undefined
+  const read = READERS[path.slice(path.lastIndexOf(".") + 1)]
   if (!read) return true
   let before: unknown
   try {

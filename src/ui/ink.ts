@@ -117,24 +117,32 @@ export function fit(content: Line, width: number, ink: Ink = {}): Line {
 export const spread = (left: Line, right: Line, width: number): Line =>
   clip([...fit(left, Math.max(0, width - right.length)), ...right], width)
 
+/** Cuts a word that is longer than a row. A wide character goes to the next row whole. */
+function chop(word: Line, width: number): Line[] {
+  const rows: Line[] = []
+  let rest = word
+  while (rest.length > width) {
+    const at = rest[width]!.c === "" ? width - 1 : width
+    // Where no row can hold one, a mark stands in for it.
+    rows.push(at > 0 ? rest.slice(0, at) : [{ ...rest[0]!, c: "…" }])
+    rest = rest.slice(at || 2)
+  }
+  return [...rows, rest]
+}
+
 export function wrap(text: string, room: number, ink: Ink = {}): Line[] {
   const width = Math.max(1, room)
   const out: Line[] = []
   for (const paragraph of text.split("\n")) {
     let row: Line = []
     for (const word of paragraph.split(/(?<=\s)/)) {
-      let piece = line(word, ink)
+      const [last = [], ...full] = chop(line(word, ink), width).reverse()
       if (row.length > 0 && row.length + line(word.trimEnd()).length > width) {
         out.push(row)
         row = []
       }
-      while (piece.length > width) {
-        // A wide character goes to the next row whole. Where no row can hold one, a mark stands in for it.
-        const at = piece[width]!.c === "" ? width - 1 : width
-        out.push(at > 0 ? piece.slice(0, at) : [{ ...piece[0]!, c: "…" }])
-        piece = piece.slice(at || 2)
-      }
-      row = [...row, ...piece]
+      out.push(...full.reverse())
+      row = [...row, ...last]
     }
     out.push(row)
   }

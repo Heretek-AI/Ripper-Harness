@@ -21,11 +21,30 @@ export interface Veiled {
 const PRAGMA =
   /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:!|@jsx|go:|\+build|type:|coding[:=]|[@#]__PURE__|@vite-ignore|webpack|<reference|syntax=)/
 /** A check somebody switched off. That it is off stays visible; why they thought it was fine is testimony. */
-const SUPPRESSION =
-  /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*(?:@ts-|eslint|biome-|oxlint|prettier-|istanbul|c8 |v8 |nolint|noqa|pylint|pyright|mypy|flake8|ruff|fmt:|NOSONAR|nosec|shellcheck)[\w-]*/
+const SWITCHES = [
+  "@ts-",
+  "eslint",
+  "biome-",
+  "oxlint",
+  "prettier-",
+  "istanbul",
+  "c8 ",
+  "v8 ",
+  "nolint",
+  "noqa",
+  "pylint",
+  "pyright",
+  "mypy",
+  "flake8",
+  "ruff",
+  "fmt:",
+  "NOSONAR",
+  "nosec",
+  "shellcheck",
+]
 
 /** Switches a whole file off. The colon belongs to the name. */
-const FILE_NOQA = /^#+\s*(?:ruff|flake8):\s*noqa/
+const FILE_NOQA = /^(?:ruff|flake8):\s*noqa/
 
 /** Rule codes, which need nothing but a space between them. */
 const CODES = /^[A-Z]+\d+(?:[\s,]+[A-Z]+\d+)*(?!\w)/
@@ -35,8 +54,13 @@ const NAMELESS = /@ts-|NOSONAR/
 
 /** What switches a check off: the directive, and the checks it names. Words after them are not part of it. */
 function switchOf(comment: string): string {
-  const kept = (FILE_NOQA.exec(comment) ?? SUPPRESSION.exec(comment))?.[0] ?? ""
-  if (kept === "" || NAMELESS.test(kept)) return kept
+  const opening = /^(?:\/\/+|\/\*+|#+|--|<!--)?\s*/.exec(comment)![0]
+  const words = comment.slice(opening.length)
+  const name = SWITCHES.find((one) => words.startsWith(one))
+  if (!name) return ""
+  const whole = FILE_NOQA.exec(words)?.[0] ?? name + /^[\w-]*/.exec(words.slice(name.length))![0]
+  const kept = opening + whole
+  if (NAMELESS.test(kept)) return kept
   const after = comment.slice(kept.length)
   const lead = /^[=:\s([]*/.exec(after)![0]
   const rest = after.slice(lead.length)
