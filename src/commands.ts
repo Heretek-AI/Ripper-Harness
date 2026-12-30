@@ -110,14 +110,12 @@ export const COMMANDS: Command[] = [
       const unweighed = weighed.filter((w) => w.weight === "unweighed").length
       const judged = weighed.length - failing - unweighed
       const lines = [...dead, ...shadowed].reduce((sum, w) => sum + w.lines, 0)
-      const verdict =
-        judged === 0
-          ? "No test could be weighed."
-          : dead.length + shadowed.length === 0
-            ? "Every test weighed here catches something the others miss."
-            : `${count(dead.length, "test file")} caught nothing and ${shadowed.length} caught nothing new: ${lines} lines you could cut.`
+      let verdict = `${count(dead.length, "test file")} caught nothing and ${shadowed.length} caught nothing new: ${lines} lines you could cut.`
+      if (dead.length + shadowed.length === 0) verdict = "Every test weighed here catches something the others miss."
+      if (judged === 0) verdict = "No test could be weighed."
+      const good = judged === 0 ? 2 : 0
       return {
-        exit: dead.length > 0 || failing > 0 ? 1 : judged === 0 ? 2 : 0,
+        exit: dead.length > 0 || failing > 0 ? 1 : good,
         data: weighed,
         words: [
           verdict,

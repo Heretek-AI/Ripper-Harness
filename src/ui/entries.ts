@@ -54,13 +54,8 @@ const ROW_DELAY = 45
 
 /** How long an entry of so many rows keeps moving after it appears. After that its drawing can be kept. */
 export const settlesAfter = (entry: Entry, rows: number): number =>
-  entry.kind === "home"
-    ? 6000
-    : entry.kind === "reckoning"
-      ? 5200
-      : entry.kind === "plate"
-        ? 60_000
-        : 2200 + rows * ROW_DELAY
+  (({ home: 6000, reckoning: 5200, plate: 60_000 }) as Partial<Record<Entry["kind"], number>>)[entry.kind] ??
+  2200 + rows * ROW_DELAY
 
 export function drawEntry(entry: Entry, scene: Scene): Line[] {
   const { width, now } = scene

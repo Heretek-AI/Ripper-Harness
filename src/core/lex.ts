@@ -76,7 +76,7 @@ export function lex(text: string, family: Family): Lexed {
 
   /** Scripts and styles have comments of their own, and nothing in them is markup. */
   const embedded = (name: string, from: number): number => {
-    const length = text.slice(from).search(new RegExp(`</${name}[\\s/>]`, "i"))
+    const length = text.slice(from).search(new RegExp(String.raw`</${name}[\s/>]`, "i"))
     const end = length === -1 ? text.length : from + length
     if (name === "script" || name === "style") {
       const inner = lex(text.slice(from, end), name === "script" ? "js" : "css")
@@ -263,7 +263,7 @@ function hashScan(text: string, shell: boolean, quotes: boolean): Lexed | undefi
     const ch = text[i]!
     if (ch === "\n" && heredocs.length > 0 && open.at(-1) !== '"') {
       const word = heredocs.shift()!
-      const close = new RegExp(`^[ \\t]*${word}[ \\t]*$`, "m").exec(text.slice(i + 1))
+      const close = new RegExp(String.raw`^[ \t]*${word}[ \t]*$`, "m").exec(text.slice(i + 1))
       const end = close ? i + 1 + close.index : i + 1
       zones.fill(STRING, i + 1, end)
       i = close ? end + close[0].length : end
@@ -301,7 +301,7 @@ function hashScan(text: string, shell: boolean, quotes: boolean): Lexed | undefi
       else if (shell && ch === ")" && open.at(-1) === ")") open.pop()
       else if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<" && text[i - 1] !== "<") {
         const word = (shell ? /^<<-?\s*["']?([A-Za-z_]\w*)/ : /^<<[~-]?["']?([A-Z_]\w*)/).exec(text.slice(i, i + 80))
-        if (word && new RegExp(`^[ \\t]*${word[1]}[ \\t]*$`, "m").test(text.slice(i))) {
+        if (word && new RegExp(String.raw`^[ \t]*${word[1]}[ \t]*$`, "m").test(text.slice(i))) {
           heredocs.push(word[1]!)
           i += word[0].length + (/["']/.test(word[0]) ? 1 : 0)
           continue

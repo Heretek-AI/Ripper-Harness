@@ -108,7 +108,8 @@ export class Bench {
         await mkdir(dirname(join(dir, path)), { recursive: true })
         await symlink(join(origin, path), join(dir, path)).catch(() => {})
       }
-    return new Bench(dir, origin, modules, options.jail, sha(prints.sort().join("\n")), options.signal)
+    prints.sort((a, b) => (a < b ? -1 : 1))
+    return new Bench(dir, origin, modules, options.jail, sha(prints.join("\n")), options.signal)
   }
 
   /**
@@ -167,7 +168,7 @@ export class Bench {
     this.signal?.throwIfAborted()
     const started = performance.now()
     const env = Object.fromEntries(PASS_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])))
-    const proc = Bun.spawn(this.jail === "bwrap" ? await this.jailed(command) : ["sh", "-c", command], {
+    const proc = Bun.spawn(this.jail === "bwrap" ? this.jailed(command) : ["sh", "-c", command], {
       cwd: this.dir,
       env: { ...env, CI: "1", NO_COLOR: "1" },
       stdin: "ignore",
@@ -214,7 +215,7 @@ export class Bench {
   dispose = (): Promise<void> => rm(this.dir, { recursive: true, force: true })
 
   /** A read-only machine with no network, no personal files and no original repository. */
-  private async jailed(command: string): Promise<string[]> {
+  private jailed(command: string): string[] {
     const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     const secret = [dirname(this.dir), stateDir(), this.origin]
     const hidden = [...PRIVATE, ...secret].filter((path) => existsSync(path) && !path.startsWith("/tmp"))

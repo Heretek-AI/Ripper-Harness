@@ -141,7 +141,7 @@ export function applyCure(text: string, cure: Accusation["cure"]): string {
  */
 export function twinOf(path: string, text: string, lines: [number, number] = [1, Infinity]): string | undefined {
   const family = familyOf(path)
-  const printable = family === "js" && !/x$/.test(path) && !text.startsWith("#!")
+  const printable = family === "js" && !path.endsWith("x") && !text.startsWith("#!")
   const twin =
     (printable && compile(path, text)) || (family ? spread(text, family, lines) : respaced(path, text, lines))
   if (twin === undefined || twin === text) return undefined

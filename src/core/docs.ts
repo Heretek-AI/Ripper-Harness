@@ -172,7 +172,7 @@ function examine(doc: string, text: string, facts: Facts): Lie[] {
       accuse(m.at, "symbol", code, "that name appears nowhere in the code")
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )(npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)(?![\w/])/g)) {
       const script = run[2]!
-      if (facts.hasPackageJson && !/^-|\./.test(script) && !facts.scripts.has(script))
+      if (facts.hasPackageJson && !script.startsWith("-") && !script.includes(".") && !facts.scripts.has(script))
         accuse(m.at + run.index, "script", `${run[1]} run ${script}`, "no package.json declares that script")
     }
     for (const run of code.matchAll(/(?:^|&&\s*|\n\s*|\$ )make\s+([a-z][\w-]*)/g))

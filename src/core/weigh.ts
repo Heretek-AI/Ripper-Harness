@@ -26,6 +26,9 @@ export interface Weighed {
 /** Routers name files after what they match, so (group)/[id].test.ts is an ordinary path. */
 const quoted = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`)
 
+/** A path that no runner takes for a name or an option. */
+const beside = (path: string) => quoted(`./${path}`)
+
 /** The command that runs one test file, or undefined for a file that nothing here runs. */
 export type Runner = (file: string) => string | undefined
 
@@ -41,7 +44,7 @@ export async function testCommand(tree: Tree, override?: string): Promise<Runner
     if (uses("vitest")) return `npx vitest run ${quoted(file)}`
     if (uses("jest")) return `npx jest --runTestsByPath ${quoted(file)}`
     if (/node\b.*--test/.test(script)) return `node --test ${quoted(file)}`
-    return manifest && Bun.which("bun") ? `bun test ${quoted(`./${file}`)}` : undefined
+    return manifest && Bun.which("bun") ? `bun test ${beside(file)}` : undefined
   }
   const goTests = new Map<string, string[]>()
   for (const { path } of tree.files.filter((f) => f.path.endsWith("_test.go"))) {
@@ -57,7 +60,8 @@ export async function testCommand(tree: Tree, override?: string): Promise<Runner
     if (!file.endsWith("_test.go")) return undefined
     // Go runs packages. Without the names, every other test in the package would answer for this one.
     const names = goTests.get(file) ?? []
-    return `go test -v ${names.length > 0 ? `-run '^(${names.join("|")})$' ` : ""}${quoted(`./${dirname(file)}`)}`
+    const only = names.length > 0 ? `-run '^(${names.join("|")})$' ` : ""
+    return `go test -v ${only}${beside(dirname(file))}`
   }
   const go = tree.files.some((f) => f.path === "go.mod")
   return js("") || go || testFiles(tree).some((file) => runner(file)) ? runner : undefined
@@ -66,8 +70,8 @@ export async function testCommand(tree: Tree, override?: string): Promise<Runner
 /** How many tests a run says have passed, or undefined when it does not say. */
 export function passCount({ stdout, stderr }: Receipt): number | undefined {
   const output = stdout + stderr
-  const go = output.match(/^\s*--- PASS: /gm)?.length
-  const counts = [...output.matchAll(/^\W*pass (\d+)$|\b(\d+) pass(?:ed|ing)?\b/gm)].map((m) => Number(m[1] ?? m[2]))
+  const go = output.match(/^ *--- PASS: /gm)?.length
+  const counts = [...output.matchAll(/^. pass (\d+)$|\b(\d+) pass(?:ed|ing)?\b/gm)].map((m) => Number(m[1] ?? m[2]))
   return go ?? (counts.length > 0 ? Math.max(...counts) : undefined)
 }
 
