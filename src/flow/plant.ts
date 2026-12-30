@@ -20,6 +20,7 @@ export async function plant(
   count: number,
   seed: string,
   turns: DefectKind[][] = TURNS,
+  avoid: readonly Defect[] = [],
 ): Promise<Planted[]> {
   const chosen: Defect[] = []
   const texts = await Promise.all(
@@ -29,8 +30,8 @@ export async function plant(
     const options = texts.flatMap(({ path, lines, text }) =>
       defectsIn(path, text, { limit: 4, seed: `${seed}${turn}`, subtleOnly: true, within: lines, kinds }),
     )
-    // Two in the same place would be found together and grade as one.
-    const clear = (d: Defect) => chosen.every((c) => c.file !== d.file || Math.abs(c.line - d.line) > 12)
+    // Two in the same place would be found together and grade as one, and two readers losing the same line would hide a real defect there.
+    const clear = (d: Defect) => [...chosen, ...avoid].every((c) => c.file !== d.file || Math.abs(c.line - d.line) > 12)
     return shuffled(options, `${seed}${turn}`).find(clear)
   }
   for (let turn = 0; turn < count; turn++) {

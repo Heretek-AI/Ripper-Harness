@@ -32,9 +32,11 @@ An instruction competes with the story. So every rule below is something the har
 2. **Words.** `src/core/docs.ts` checks what the documents say against the tree without a model: files that do not exist, scripts nobody declared, links to nowhere.
 3. **Hunt.** `src/core/lots.ts` cuts the code into lots of about 900 lines, riskiest first. Two readers go over each lot alone, one with an eye for input and one for consistency. They do not see each other's work. They say where the code is wrong, why, and what would cure it.
 4. **Confront.** The comments, tests and documents come back as numbered statements, to be disproved one at a time by a reader who works on blinded code.
-5. **Prove.** Every accusation goes to a prosecutor of its own, who has not read the lot and has to show it with a repro. `src/core/proof.ts` runs that repro and decides. The first trial with a real model is why this is a separate seat: readers who had to prove what they found stopped reading.
-6. **Judge.** An arbiter sees a location, a command and what it printed. It does not see who accused, or why. It can call the behaviour a defect, deliberate or unreachable. It cannot remove a proven finding, only mark it `disputed`.
-7. **Reckon.** The planted defects are counted, and the verdict follows from the count.
+5. **Oaths.** `src/core/promises.ts` gathers sentences from documents, agent instructions and test names. A `clerk` picks those the code could break, by number, so no model can put words in the project's mouth. Each `oathbreaker` seat gets a sheaf of promises on blinded code and must either cite the exact line that enforces each or charge the code.
+6. **Doors.** `src/core/doors.ts` finds entry points (tools, commands, routes, hooks) and compares peers registered the same way to flag habits that one door lacks. Each `gatekeeper` seat gets a group of doors on blinded code and must answer who may use each, in what state, on whose resources, and what caller claims are trusted without a check.
+7. **Prove.** Every accusation goes to a prosecutor of its own, who has not read the lot and has to show it with a repro. `src/core/proof.ts` runs that repro and decides. The first trial with a real model is why this is a separate seat: readers who had to prove what they found stopped reading.
+8. **Judge.** An arbiter sees a location, a command and what it printed. It does not see who accused, or why. It can call the behaviour a defect, deliberate or unreachable. It cannot remove a proven finding, only mark it `disputed`.
+9. **Reckon.** The planted defects are counted by kind, and the verdict follows from the count.
 
 ### Blinding
 
@@ -42,9 +44,9 @@ An instruction competes with the story. So every rule below is something the har
 
 ### Salt
 
-`src/core/mutate.ts` plants small defects: a flipped comparison, a dropped `await`, an off-by-one. Each reader gets its own, so that a planted defect sitting on top of a real one can only hide it from one of them. A reader has caught one when the *cure* in its accusation changes the planted line. Pointing near it is not enough.
+`src/core/mutate.ts` plants small defects of three kinds: an `altered` line (a flipped comparison, an off-by-one), a `dropped` statement (a missing call or `await`), and an `unchecked` hole (a guard or refusal `if` taken out whole). Each reader gets its own, and sibling readers on the same lot avoid planting on the same line, so that a planted defect sitting on top of a real one can only hide it from one of them. A reader has caught an altered line when the *cure* in its accusation changes the planted line, and a hole when the cure restores the check beside it. Pointing near it is not enough.
 
-This turns "nothing found" from an opinion into a measurement. It is a rough one. A model may be better at spotting planted operators than real mistakes in logic, so read the grade as "was awake", not as "would have found it".
+Wrong lines and missing checks take a different eye, so `reckon` grades them separately: a clean verdict requires catching at least half of each. This turns "nothing found" from an opinion into a measurement. It is a rough one. A model may be better at spotting planted operators than real mistakes in logic, so read the grade as "was awake", not as "would have found it".
 
 ### Proof
 
@@ -91,7 +93,7 @@ A command can leave things behind in its copy, and Ripper reads that copy from o
 
 ## Limits
 
-- **One trial, one model, one file.** [It](https://github.com/Heretek-AI/Ripper-Harness/blob/main/trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects, where a prompt that could read the story found about 10. So taking the story away has a price: a missing check only looks missing to somebody who knows what was promised. Neither reader is told to ask who may call something.
+- **One trial, one model, one file.** [It](https://github.com/Heretek-AI/Ripper-Harness/blob/main/trials/teamwork-fa59b71/README.md#results-of-2026-12-30) found 2 of 16 known defects before `oathbreaker` and `gatekeeper` were added, where a prompt that could read the story found about 10. Taking the story away had a price: a missing check only looks missing to somebody who knows what was promised or who asks who may call a door. The new seats bring those questions back without handing over the prose.
 - **The accusing side defines what is wrong.** A repro and a cure show that behaviour changes. Whether the first behaviour was a mistake is judged by a model, and then by you.
 - **Planted defects are a stand-in** for real ones, both for grading readers and for weighing tests.
 - **Some defects cannot be shown by a command** here: anything that needs a network, a database, a browser or real time. They are dismissed as unproven, which does not make them false. The reason is kept in the report.

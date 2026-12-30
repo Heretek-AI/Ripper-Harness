@@ -13,12 +13,14 @@ test("a project that calls itself finished is found guilty of exactly its real d
   expect(titles("proven").sort()).toEqual(KNOWN.map((k) => k.title).sort())
   // Real behaviour that the arbiter thinks is meant stays on the table for a person.
   expect(titles("disputed")).toEqual(["Page 0 is served as page 1 instead of being refused"])
-  expect(titles("dismissed")).toEqual(["Backoff can exceed its ceiling"])
+  expect(findings.filter((f) => f.state === "dismissed" && !f.sameAs).map((f) => f.accusation.title)).toEqual([
+    "Backoff can exceed its ceiling",
+  ])
   expect(lies.map((l) => l.says)).toContain("bun run verify")
   expect(lies.filter((l) => l.check === "comment").map((l) => l.says)).toEqual([
     expect.stringContaining("shares always add up"),
   ])
-  expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 2, lotsTotal: 2 })
+  expect(reckoning).toMatchObject({ verdict: "guilty", lotsRead: 3, lotsTotal: 3 })
 })
 
 test("nothing anybody said about the code reaches a blind reader", async () => {
@@ -58,7 +60,7 @@ test("silence is worthless from readers who missed what was planted, and refused
   const idle: Script = function* () {
     yield { calls: [{ name: "rest", input: { summary: "" } }] }
   }
-  await using s = await stand({ hunter: lazy, confronter: idle })
+  await using s = await stand({ hunter: lazy, confronter: idle, oathbreaker: idle, gatekeeper: idle })
   const { reckoning } = await audit(s)
   expect(refusals[0]).toContain("You have not read: ")
   expect(reckoning).toMatchObject({ verdict: "blind", caught: 0, lotsRead: 0 })
@@ -74,12 +76,31 @@ test("silence from readers who found what was planted is a clean verdict", async
   const idle: Script = function* () {
     yield { calls: [{ name: "rest", input: { summary: "" } }] }
   }
-  await using s = await stand({ hunter: keen, confronter: idle })
+  const settleAll: Script = function* (brief) {
+    const files = Object.keys(RELIQUARY).filter((path) => path.startsWith("src/") && brief.includes(path))
+    if (files.length > 0) {
+      const seen = yield { calls: files.map((path) => ({ name: "look", input: { path } })) }
+      const calls = planted(files, seen)
+      if (calls.length > 0) yield { calls }
+    }
+    const numbers = [...brief.matchAll(/^ *(\d+)\. /gm)].map((m) => Number(m[1]))
+    if (numbers.length > 0)
+      yield {
+        calls: numbers.map((number) => ({ name: "answer", input: { number, ruling: "moot", why: "Checked." } })),
+      }
+    yield { calls: [{ name: "rest", input: { summary: "" } }] }
+  }
+  await using s = await stand({ hunter: keen, confronter: idle, oathbreaker: settleAll, gatekeeper: settleAll })
   const { reckoning } = await audit(s)
-  expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 2 })
+  expect(reckoning).toMatchObject({ verdict: "clean", proven: 0, lotsRead: 3 })
   expect(reckoning.caught).toBe(reckoning.planted)
   // Unless what the comments and tests say was never looked into.
-  await using t = await stand({ hunter: keen, confronter: function* () {} })
+  await using t = await stand({
+    hunter: keen,
+    confronter: function* () {},
+    oathbreaker: settleAll,
+    gatekeeper: settleAll,
+  })
   expect((await audit(t)).reckoning.verdict).toBe("blind")
 })
 

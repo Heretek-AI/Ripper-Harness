@@ -34,6 +34,8 @@ The demo is a small project whose README, comments, tests and handoff note all s
 
 **Then the story gets its day in court.** What the comments, tests and documents said is brought back as a list of statements to disprove. A comment that contradicts the code is either a bug or a lie, and both are worth knowing.
 
+**Missing checks are hunted by name.** Code gathers what the project promises — from its documents, agent instructions and test names — and a clerk picks the sentences that code could break. Another seat (`oathbreaker`) tries to break each on blinded code. A fourth (`gatekeeper`) stands at every entry point — tools, commands, routes and hooks — sees what sibling entry points check that this one does not, and asks who is let through.
+
 **Memory rusts.** Nothing passes between sessions as prose. Ripper keeps questions, and the commands that answer them. When a file an answer depends on changes, the answer is withheld until the command has been run again.
 
 **Tests have to earn their place.** `ripper tests` plants defects in the code a test names and tells you which tests never notice. An agent building something here may add one test at most, and only if it fails on the old code and notices a planted defect.
@@ -60,7 +62,7 @@ Put this in `~/.config/ripper/config.json`, with a model you have access to:
 }
 ```
 
-`seats` is optional. An arbiter from another vendor shares fewer blind spots with the readers. The seats are `hunter`, `confronter`, `prosecutor`, `arbiter`, `clerk`, `inquisitor`, `smith` and `oracle`.
+`seats` is optional. An arbiter from another vendor shares fewer blind spots with the readers. The seats are `hunter`, `confronter`, `oathbreaker`, `gatekeeper`, `prosecutor`, `arbiter`, `clerk`, `inquisitor`, `smith` and `oracle`.
 
 Then run `ripper doctor --call`. It says what is missing.
 
@@ -83,7 +85,7 @@ Then run `ripper doctor --call`. It says what is missing.
 
 Exit codes suit CI: `0` nothing speaks against it, `1` something was shown to be wrong, `2` the run is no evidence either way, `3` it could not start. `--json` prints the result as JSON.
 
-An audit has three verdicts. `guilty` means something was proven. `clean` means nothing was, *and* the readers found at least half of what was planted, *and* every part was read by somebody who found some of it, *and* its comments and tests were checked against the code. Everything else is `blind`, which is not a pass.
+An audit has three verdicts. `guilty` means something was proven. `clean` means nothing was, *and* the readers found at least half of both changed lines and removed checks, *and* every part was read by somebody who found some of it, *and* its comments, promises and doors were all settled. Everything else is `blind`, which is not a pass.
 
 ## Settings
 
@@ -92,9 +94,14 @@ Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper
 | Field | Default | |
 |---|---|---|
 | `tokens` | `4000000` | Hard limit for one run |
+| `spend` | unset | Hard limit in dollars for one run (needs `prices`) |
 | `parallel` | `4` | Agents at once |
 | `lot` | `900` | Lines of code per reader. Smaller suits smaller models |
 | `salt` | `2` | Defects planted per reader |
+| `forewarn` | `true` | Tell readers that defects were planted |
+| `promises` | `160` | Promises tried in one audit, gravest first |
+| `doors` | `60` | Entry points tried in one audit, odd ones out first |
+| `theme` | `8` | Proven defects in one part before remaining charges there are set aside |
 | `test` | found by itself | Command that runs one test file, with `{file}` in it |
 | `effort` | the model's own | Reasoning effort |
 | `calm` | `false` | No motion. `--calm` and `NO_MOTION` do the same |

@@ -33,7 +33,8 @@ export async function hunt(ctx: RunContext, tree: Tree, lots: Lot[], docket: Doc
   emit({ type: "stage", stage: "hunt", note: `${lots.length} lots, two blind readers each` })
   const enlist = async (lot: Lot, lens: Lens, attempt = ""): Promise<Shift> => {
     const seed = `${tree.print}${lens}${attempt}${lot.id}`
-    const shift = { lot, lens, planted: await plant(ctx.root, bedsOf(lot), settings.salt, seed) }
+    const sibling = shifts.filter((s) => s.lot.id === lot.id && s.lens !== lens).flatMap((s) => s.planted)
+    const shift = { lot, lens, planted: await plant(ctx.root, bedsOf(lot), settings.salt, seed, undefined, sibling) }
     docket.sow(shift.planted)
     shifts.push(shift)
     return shift
