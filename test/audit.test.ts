@@ -180,6 +180,15 @@ test("silence from readers who found what was planted is a clean verdict", async
     gatekeeper: settleAll,
   })
   expect((await audit(t)).reckoning.verdict).toBe("blind")
+  // Or the budget was gone before anybody could pick the promises.
+  await using u = await stand({ hunter: keen, confronter: idle })
+  const { emit } = u
+  u.settings.doors = 0
+  u.emit = (event) => {
+    if (event.type === "stage" && event.stage === "oaths") u.budget.spent = Number.POSITIVE_INFINITY
+    emit(event)
+  }
+  expect((await audit(u)).reckoning.verdict).toBe("blind")
 })
 
 test("a file too long for one reader is shared out, and nobody answers for another's part", async () => {

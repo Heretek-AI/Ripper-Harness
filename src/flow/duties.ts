@@ -140,7 +140,6 @@ async function pickedFrom(
   const batches = most > 0 ? batchesOf(tree, claims, most) : []
   const sheaves: Sheaf[][] = batches.map(() => [])
   await inBatches([...batches.entries()], ctx.settings.parallel, async ([i, { own, quota }]) => {
-    if (ctx.signal.aborted || ctx.budget.gone) return
     const seat = batches.length > 1 ? `clerk ${i + 1}` : "clerk"
     const picked = await pick(ctx, seat, own, scope, quota)
     if (picked) sheaves[i] = picked
@@ -148,8 +147,9 @@ async function pickedFrom(
       ctx.emit({
         type: "note",
         tone: "warn",
-        text: `The ${seat} picked nothing, so the strictest sentences are tried.`,
+        text: `The ${seat} picked nothing, so the strictest sentences take their place.`,
       })
+      // Also when the budget is gone: a list that nobody worked through is seen, and one that was never made is not.
       const strictest = own.toSorted((a, b) => weightOf(b.text) - weightOf(a.text)).slice(0, quota)
       sheaves[i] = [{ gravity: 1, promises: strictest }]
     }
@@ -437,8 +437,8 @@ export function answer(duties: Duty[], bench: Bench, tree: Tree): SeatTool {
       required: ["number", "ruling", "why"],
     },
     brief: ({ number, ruling, file, line, why }) => {
-      const shows = file ? [file, line].join(":") : String(why ?? "")
-      return `#${number} ${ruling} ${shows}`
+      const shows = file ? [file, line] : [why]
+      return `#${number} ${ruling} ${shows.join(":")}`
     },
     async run(input) {
       const duty = duties[integer(input, "number") - 1]
