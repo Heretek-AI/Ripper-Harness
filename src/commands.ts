@@ -4,7 +4,7 @@ import { parseArgs } from "node:util"
 import type { SeatName } from "./config.ts"
 import { Ledger } from "./core/ledger.ts"
 import { ask } from "./flow/ask.ts"
-import { audit, lastReport } from "./flow/audit.ts"
+import { ACCUSERS, type Accuser, audit, lastReport } from "./flow/audit.ts"
 import { checkDocs, checkLedger, checkTests } from "./flow/checks.ts"
 import { accountOfPull, accountOfRange, testClaims } from "./flow/claims.ts"
 import type { RunContext } from "./flow/context.ts"
@@ -26,7 +26,7 @@ export interface Command {
   usage: string
   help: string
   /** The seats it fills. Each needs a language model. */
-  seats: SeatName[]
+  seats: (args: Args) => SeatName[]
   run: (ctx: RunContext, args: Args) => Promise<Outcome>
 }
 
@@ -39,6 +39,8 @@ export class Misuse extends Error {}
 
 const FLAGS = {
   lots: { type: "string" },
+  seats: { type: "string" },
+  spend: { type: "string" },
   pr: { type: "string" },
   range: { type: "string" },
   file: { type: "string" },
@@ -61,16 +63,34 @@ export function readArgs(argv: string[]): Args {
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
+/** Which seats an audit is to have: those named after --seats, or all. */
+function accusersIn({ flags }: Args): readonly Accuser[] {
+  if (flags.seats === undefined) return ACCUSERS
+  const named = String(flags.seats).split(",")
+  const chosen = ACCUSERS.filter((seat) => named.includes(seat))
+  if (chosen.length !== new Set(named).size) throw new Misuse(`--seats takes some of ${ACCUSERS.join(",")}.`)
+  return chosen
+}
+
+/** Whoever brings charges, and everybody they need for it. */
+const auditors = (accusers: readonly Accuser[]): SeatName[] => [
+  ...accusers,
+  ...(accusers.includes("oathbreaker") ? (["clerk"] as const) : []),
+  "prosecutor",
+  "arbiter",
+]
+
 export const COMMANDS: Command[] = [
   {
     name: "audit",
-    usage: "audit [paths] [--lots N]",
+    usage: "audit [paths] [--lots N] [--seats a,b]",
     help: "Hunt for defects blind, prove them by running them, and grade the readers",
-    seats: ["hunter", "confronter", "prosecutor", "arbiter"],
-    async run(ctx, { words, flags }) {
+    seats: (args) => auditors(accusersIn(args)),
+    async run(ctx, args) {
+      const { words, flags } = args
       const lots = flags.lots === undefined ? undefined : Number(flags.lots)
       if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
-      const report = await audit(ctx, { scope: words, ...(lots && { lots }) })
+      const report = await audit(ctx, { scope: words, ...(lots && { lots }), seats: accusersIn(args) })
       const { verdict, because } = report.reckoning
       return { exit: verdict === "clean" ? 0 : verdict === "guilty" ? 1 : 2, data: report, words: because }
     },
@@ -79,7 +99,7 @@ export const COMMANDS: Command[] = [
     name: "claims",
     usage: "claims --pr N | --range a..b | --file note.md --range a..b",
     help: "Test what a pull request, a commit or a handoff note says about itself",
-    seats: ["clerk", "inquisitor"],
+    seats: () => ["clerk", "inquisitor"],
     async run(ctx, { flags }) {
       if (flags.pr === undefined && flags.range === undefined)
         throw new Misuse("Name the change: --pr 12, or --range main..HEAD.")
@@ -101,7 +121,7 @@ export const COMMANDS: Command[] = [
     name: "tests",
     usage: "tests [paths]",
     help: "Find out which tests can fail at all",
-    seats: [],
+    seats: () => [],
     async run(ctx, { words }) {
       const weighed = await checkTests(ctx, words)
       const dead = weighed.filter((w) => w.weight === "dead-weight")
@@ -129,7 +149,7 @@ export const COMMANDS: Command[] = [
     name: "docs",
     usage: "docs",
     help: "Check documents against the repository, without a model",
-    seats: [],
+    seats: () => [],
     async run(ctx) {
       const lies = await checkDocs(ctx)
       return {
@@ -146,7 +166,7 @@ export const COMMANDS: Command[] = [
     name: "ledger",
     usage: "ledger [--reforge]",
     help: "Show what is still known, or put every rusted answer to the code again",
-    seats: [],
+    seats: () => [],
     async run(ctx, { flags }) {
       const holdings = await checkLedger(ctx, flags.reforge === true)
       const tally = (temper: string) => holdings.filter((h) => h.temper === temper).length
@@ -164,7 +184,7 @@ export const COMMANDS: Command[] = [
     name: "ask",
     usage: 'ask "question"',
     help: "Ask about the code. Every statement in the answer shows what backs it",
-    seats: ["oracle"],
+    seats: () => ["oracle"],
     async run(ctx, { words }) {
       if (words.length === 0) throw new Misuse("Ask something.")
       const statements = await ask(ctx, words.join(" "))
@@ -183,7 +203,7 @@ export const COMMANDS: Command[] = [
     name: "fix",
     usage: "fix <id>",
     help: "Repair a proven defect in a copy, and hand over the patch",
-    seats: ["smith"],
+    seats: () => ["smith"],
     async run(ctx, { words }) {
       const report = await lastReport(ctx.root)
       const proven = report?.findings.filter((f) => f.state === "proven" || f.state === "disputed") ?? []
@@ -201,7 +221,7 @@ export const COMMANDS: Command[] = [
     name: "build",
     usage: 'build "task"',
     help: "Write the checks first, then the code, then audit the result",
-    seats: ["inquisitor", "smith", "hunter", "confronter", "prosecutor", "arbiter"],
+    seats: () => ["inquisitor", "smith", ...auditors(ACCUSERS)],
     async run(ctx, { words }) {
       if (words.length === 0) throw new Misuse("Say what to build.")
       return handOver(await build(ctx, words.join(" ")))
@@ -211,7 +231,7 @@ export const COMMANDS: Command[] = [
     name: "apply",
     usage: "apply <id>",
     help: "Put a patch from fix or build into your tree",
-    seats: [],
+    seats: () => [],
     async run(ctx, { words }) {
       const patch = Bun.file(patchPath(ctx.root, words[0] ?? ""))
       if (!/^[0-9a-f]+$/.test(words[0] ?? "") || !(await patch.exists()))
@@ -224,7 +244,7 @@ export const COMMANDS: Command[] = [
     name: "decree",
     usage: 'decree ["text"]',
     help: "State something no agent may question, or list what you have stated",
-    seats: [],
+    seats: () => [],
     async run(ctx, { words }) {
       const ledger = await Ledger.open(ctx.root)
       if (words.length > 0) await ledger.decree(words.join(" "))

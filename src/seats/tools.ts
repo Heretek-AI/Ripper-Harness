@@ -164,7 +164,11 @@ const readCure = (value: unknown): Charge["cure"] => {
   return { start: integer(cure, "start"), end: integer(cure, "end"), text: text(cure, "text") }
 }
 
-export function accuse(onAccuse: (charge: Charge) => Promise<{ content: string; failed?: boolean }>): SeatTool {
+export function accuse(
+  onAccuse: (charge: Charge, number?: number) => Promise<{ content: string; failed?: boolean }>,
+  /** For seats that hold a list: which item the charge is about. */
+  listed = false,
+): SeatTool {
   return {
     name: "accuse",
     description:
@@ -172,6 +176,9 @@ export function accuse(onAccuse: (charge: Charge) => Promise<{ content: string; 
     schema: {
       type: "object",
       properties: {
+        ...(listed && {
+          number: { type: "integer", description: "The number on your list that this breaks, if any." },
+        }),
         title: { type: "string", description: "The defect in under 12 words." },
         file: { type: "string" },
         lines: { ...range, description: "[first, last] of the faulty lines." },
@@ -185,7 +192,8 @@ export function accuse(onAccuse: (charge: Charge) => Promise<{ content: string; 
       required: ["title", "file", "lines", "excerpt", "why", "cure"],
     },
     brief: (i) => `${i.file} ${i.title}`,
-    run: async (input) => onAccuse(readCharge(input)),
+    run: async (input) =>
+      onAccuse(readCharge(input), typeof input.number === "number" ? integer(input, "number") : undefined),
   }
 }
 

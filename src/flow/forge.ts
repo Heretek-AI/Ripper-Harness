@@ -10,7 +10,7 @@ import { ignored } from "../core/docs.ts"
 import { blurred, fire, type Probe, shown, strayFile } from "../core/probe.ts"
 import { applyCure, type Charge } from "../core/proof.ts"
 import { stateDir } from "../core/seal.ts"
-import { kindOf, pathsOf, sha, survey, type Tree } from "../core/tree.ts"
+import { kindOf, PRODUCT, pathsOf, sha, survey, type Tree } from "../core/tree.ts"
 import { passCount, rigged, testCommand, testFiles, weighTests, witnesses } from "../core/weigh.ts"
 import { EXAMINER, SMITH } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
@@ -78,7 +78,7 @@ export async function build(ctx: RunContext, task: string): Promise<Forged> {
 async function examine(ctx: RunContext, task: string): Promise<Check[]> {
   ctx.emit({ type: "stage", stage: "forge", note: "writing the checks before anybody starts" })
   const tree = await survey(ctx.root)
-  const code = pathsOf(tree, "source", "config")
+  const code = pathsOf(tree, ...PRODUCT)
   const checks: Check[] = []
   const check: SeatTool = {
     name: "check",
@@ -416,6 +416,9 @@ function sameWords(a: Receipt, b: Receipt): boolean {
   return words(a) !== "" && words(a) === words(b)
 }
 
+/** Promises that are tried on a change. A whole project is tried on many more. */
+const PROMISES = 24
+
 /** Audits only what changed, in a copy that has the change in it, by readers who are told nothing about it. */
 async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> {
   const home = join(stateDir(), "snapshots")
@@ -428,7 +431,8 @@ async function auditCopy(ctx: RunContext, forged: Forged): Promise<AuditReport> 
       await copyFile(join(ctx.root, path), join(dir, path))
     }
     await applyPatch(dir, forged.patch)
-    return await audit({ ...ctx, root: dir, modules: ctx.modules ?? ctx.root }, { scope: forged.files })
+    const settings = { ...ctx.settings, promises: Math.min(ctx.settings.promises, PROMISES) }
+    return await audit({ ...ctx, settings, root: dir, modules: ctx.modules ?? ctx.root }, { scope: forged.files })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

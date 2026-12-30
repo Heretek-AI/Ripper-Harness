@@ -39,7 +39,7 @@ const { root } = await checkout(clone, BROKEN)
 const paths = (await survey(root)).files.map((f) => f.path)
 const settings = await loadSettings(root)
 const model = modelFor(settings, "hunter")
-const budget = new Budget(settings.tokens)
+const budget = new Budget(settings.tokens, settings.prices, settings.spend)
 const emit = plainLog((line) => process.stderr.write(`${line}\n`), false, true)
 const signal = new AbortController().signal
 const before: { spent: number; issues: Issue[] } = (await Bun.file(out).exists())

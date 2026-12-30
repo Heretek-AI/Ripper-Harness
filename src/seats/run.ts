@@ -2,7 +2,7 @@
 //
 // A seat starts empty. It is told its job and nothing about who came before,
 // and the only things that leave it are its tool calls.
-import type { SeatName } from "../config.ts"
+import type { Price, SeatName } from "../config.ts"
 import type { Emit } from "../flow/events.ts"
 import { type Model, ModelError, type Result, type Tool, type Turn, type Usage } from "../model/types.ts"
 
@@ -13,15 +13,46 @@ export interface SeatTool extends Tool {
   run: (input: Record<string, unknown>) => Promise<string | { content: string; ends?: boolean; failed?: boolean }>
 }
 
+/** What one kind of seat has used. */
+export interface Bill extends Usage {
+  model: string
+  effort?: string
+  turns: number
+  /** In dollars, when the price of the model is known. */
+  cost?: number
+}
+
 export class Budget {
   spent = 0
-  constructor(readonly limit: number) {}
-  add(usage: Usage): void {
+  dollars = 0
+  readonly bills = new Map<SeatName, Bill>()
+  constructor(
+    readonly limit: number,
+    private readonly prices: Record<string, Price> = {},
+    private readonly spend = Number.POSITIVE_INFINITY,
+  ) {}
+  add(usage: Usage, role: SeatName, { id, effort }: Model): void {
     // Cached input is billed at a fraction, so it counts for a tenth.
     this.spent += usage.input + usage.output + usage.cached / 10
+    const price = this.prices[id]
+    const cost =
+      price && (usage.input * price.input + usage.cached * price.cached + usage.output * price.output) / 1_000_000
+    this.dollars += cost ?? 0
+    const fresh = { model: id, ...(effort && { effort }), turns: 0, input: 0, cached: 0, output: 0 }
+    const bill: Bill = this.bills.get(role) ?? fresh
+    bill.turns++
+    bill.input += usage.input
+    bill.cached += usage.cached
+    bill.output += usage.output
+    if (cost !== undefined) bill.cost = (bill.cost ?? 0) + cost
+    this.bills.set(role, bill)
   }
   get gone(): boolean {
-    return this.spent >= this.limit
+    return this.spent >= this.limit || this.dollars >= this.spend
+  }
+  /** Which limit it was. */
+  get why(): string {
+    return this.dollars >= this.spend ? `the limit of $${this.spend} is reached` : "the token budget ran out"
   }
 }
 
@@ -60,17 +91,17 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const closer = tools.at(-1)!.name
   let nudges = 0
   try {
-    if (budget.gone) return finish("spent", "the token budget ran out")
+    if (budget.gone) return finish("spent", budget.why)
     let turn: Turn = await conversation.say(
       `${options.brief}\n\nYou have ${maxTurns} turns. One turn can hold several tool calls.`,
     )
     for (let n = 1; ; n++) {
-      budget.add(turn.usage)
+      budget.add(turn.usage, role, model)
       emit({ type: "usage", usage: turn.usage, model: model.id })
       if (turn.stop === "refused") return finish("refused", "the provider's safety filter stopped it")
       // What a turn asked for is paid for, so it is carried out before anybody looks at the budget.
       const over = () => {
-        if (budget.gone) return finish("spent", "the token budget ran out")
+        if (budget.gone) return finish("spent", budget.why)
         return n >= maxTurns ? finish("spent", `used all ${maxTurns} turns without calling ${closer}`) : undefined
       }
       if (turn.calls.length === 0) {

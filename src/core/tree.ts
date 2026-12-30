@@ -1,17 +1,18 @@
 // What a repository contains, sorted by how much it deserves to be believed.
 import { createHash } from "node:crypto"
 import { lstat, readdir, readFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { familyOf } from "./lex.ts"
 
 /**
  * source  runs, so it can be questioned
  * config  read by tools, so it can be questioned
+ * prompt  what this project tells the agents it runs. It is part of the product, and no line of it is enforced
  * test    somebody's opinion of what the source should do
- * word    prose: docs, changelogs, agent instructions, previous agents' notes
+ * word    prose: docs, changelogs, instructions for whoever works on the project, previous agents' notes
  * other   assets and lockfiles
  */
-export type Kind = "source" | "config" | "test" | "word" | "other"
+export type Kind = "source" | "config" | "prompt" | "test" | "word" | "other"
 
 export interface TreeFile {
   path: string
@@ -61,25 +62,51 @@ export function kindOf(path: string): Kind {
   return CONFIG.test(path) ? "config" : "other"
 }
 
+/** Written for people, whatever a program does with files of that name. */
+const FOR_PEOPLE =
+  /(^|\/)(README|CHANGELOG|HISTORY|LICENSE|NOTICE|AUTHORS|CONTRIBUTING|SECURITY|AGENTS|CLAUDE|GEMINI)[^/]*$/i
+const PROMPT_PLACE = /^(?!\.|.*\/\.)(.*\/)?(agents?|commands?|prompts?|skills?|modes?|personas?|roles?)\//i
+/** A text that code loads from beside itself: `import HELP from "./help.txt"`, `//go:embed prompts/*.md`. */
+const LOADED = /["'`](\.{1,2}\/[\w./@-]+\.(?:txt|mdx?|markdown))["'`]|go:embed\s+(?:all:)?([\w./-]+)/g
+
+/** Some prose is part of the program: texts that the code loads, and what it tells its own agents. */
+function promoted({ path }: TreeFile, body: Buffer, loaded: readonly string[]): Kind {
+  if (FOR_PEOPLE.test(path) || TEST_PATH.test(path)) return "word"
+  if (PROMPT_PLACE.test(path) && /^---\r?\n[\s\S]*?\n---/.test(body.toString("utf8"))) return "prompt"
+  return loaded.some((from) => path === from || path.startsWith(`${from}/`)) ? "config" : "word"
+}
+
 export async function survey(root: string, known?: string[]): Promise<Tree> {
   const paths = known ?? (await gitFiles(root)) ?? (await walk(root))
   const files: TreeFile[] = []
+  const words = new Map<TreeFile, Buffer>()
+  const loaded = new Set<string>()
   for (const path of paths.filter((p) => !p.startsWith(".ripper/")).sort()) {
     const info = await lstat(join(root, path)).catch(() => undefined)
     if (!info?.isFile() || info.size > MAX_FILE) continue
-    files.push({
+    const body = await readFile(join(root, path))
+    const file: TreeFile = {
       path,
       kind: info.size > MAX_TEXT ? "other" : kindOf(path),
       size: info.size,
-      hash: sha(await readFile(join(root, path))),
-    })
+      hash: sha(body),
+    }
+    files.push(file)
+    if (file.kind === "word") words.set(file, body)
+    if (file.kind !== "source") continue
+    for (const [, beside, embedded] of body.toString("utf8").matchAll(LOADED))
+      loaded.add(join(dirname(path), beside ?? embedded!).replace(/\/$/, ""))
   }
+  for (const [file, body] of words) file.kind = promoted(file, body, [...loaded])
   return { root, files, print: sha(files.map((f) => `${f.path}\0${f.hash}`).join("\n")) }
 }
 
 export function sha(data: string | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex").slice(0, 24)
 }
+
+/** What the project is, as opposed to what anybody says about it. */
+export const PRODUCT: Kind[] = ["source", "config", "prompt"]
 
 export const pathsOf = (tree: Tree, ...kinds: Kind[]): string[] =>
   tree.files.filter((f) => kinds.includes(f.kind)).map((f) => f.path)

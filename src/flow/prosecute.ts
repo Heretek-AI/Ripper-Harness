@@ -5,9 +5,10 @@
 // That seat may be wrong as well: only `prove` in core/proof.ts decides.
 import { join } from "node:path"
 import { Bench, inBatches } from "../core/bench.ts"
+import { cutLots } from "../core/lots.ts"
 import { fire, saidOnly, shown } from "../core/probe.ts"
 import { applyCure, prove, type Raise, type Verdict } from "../core/proof.ts"
-import { pathsOf, type Tree } from "../core/tree.ts"
+import { PRODUCT, pathsOf, type Tree } from "../core/tree.ts"
 import { PROSECUTOR } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { look, prove as proveTool, run, search } from "../seats/tools.ts"
@@ -15,34 +16,65 @@ import { blindBench, ground, type RunContext } from "./context.ts"
 import type { Finding } from "./events.ts"
 
 export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
-  const { emit } = ctx
+  const { emit, settings } = ctx
   emit({ type: "stage", stage: "prove", note: `${findings.length} accusations have to be shown by running the code` })
+  if (findings.length === 0) return
   const paths = tree.files.map((f) => f.path)
   const raise: Raise = (rewrite) => Bench.raise({ ...ground(ctx), paths, ...(rewrite && { rewrite }) })
+  const themeOf = await themesOf(tree, findings, settings.lot)
+  const byTheme = [...Map.groupBy(findings, themeOf).values()]
+  // Every theme gets its turn, and inside a theme every kind of seat. Otherwise the loudest corner uses up the budget.
+  const queue = inTurn(byTheme.map((own) => inTurn([...Map.groupBy(own, (f) => f.role).values()])))
+  /** One at a time, or two that say the same could each be taken for the copy of the other. */
+  let comparing: Promise<void> = Promise.resolve()
   let done = 0
-  await inBatches(findings, ctx.settings.parallel, async (finding) => {
+  const hold = async (finding: Finding): Promise<void> => {
     if (ctx.signal.aborted || ctx.budget.gone) return
+    const theme = themeOf(finding)
+    const standing = findings.filter((f) => f.state === "proven" && themeOf(f) === theme).length
+    if (standing >= settings.theme) {
+      finding.aside = true
+      finding.reason = `Set aside: ${standing} defects are already shown around it.`
+      return
+    }
     finding.state = "on-trial"
     emit({ type: "finding", finding })
     const known = provenIn(findings, finding)
     // Only the same cure settles it without a trial. This cure passing an earlier repro would not: it may mend more.
     const same = known.find((earlier) => sameCure(earlier, finding))
-    if (same) fold(finding, same)
-    else await tryOne(ctx, tree, finding, known[0], raise)
+    if (same) return fold(finding, same)
+    if (!(await tryOne(ctx, tree, finding, known[0], raise))) return
+    // With a repro of its own, it can be asked whether an earlier cure already mends it.
+    comparing = comparing.then(async () => {
+      const twin = await firstOf(provenIn(findings, finding), settings.parallel, (one) => cures(one, finding, raise))
+      if (twin) fold(finding, twin)
+      else finding.state = "proven"
+    })
+    await comparing
+  }
+  await inBatches(queue, settings.parallel, async (finding) => {
+    await hold(finding)
     emit({ type: "finding", finding })
     emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
   })
-  // With a repro of its own, each can be asked whether an earlier cure already mends it.
-  const proven = findings.filter((f) => f.state === "proven")
-  for (const [i, later] of proven.entries()) {
-    emit({ type: "progress", done: i, total: proven.length, what: "proven defects compared" })
-    const earlier = provenIn(proven.slice(0, i), later)
-    const same = await firstOf(earlier, ctx.settings.parallel, (one) => cures(one, later, raise))
-    if (!same) continue
-    fold(later, same)
-    emit({ type: "finding", finding: later })
-  }
 }
+
+/** What a theme holds, in lots. */
+const THEME_LOTS = 3
+
+/** Tells which part of the project a finding is about: files that belong together, or what belongs together in a long one. */
+async function themesOf(tree: Tree, findings: Finding[], lot: number): Promise<(finding: Finding) => string> {
+  const themes = await cutLots(tree, [...new Set(findings.map((f) => f.accusation.file))], lot * THEME_LOTS)
+  return ({ accusation: { file, lines } }) =>
+    themes.find(({ files }) => files.some((f) => f.path === file && lines[0] >= f.from && lines[0] < f.from + f.lines))
+      ?.id ?? file
+}
+
+/** The first of each, then the second of each, and so on. */
+const inTurn = <T>(queues: T[][]): T[] =>
+  Array.from({ length: Math.max(0, ...queues.map((q) => q.length)) }, (_, i) =>
+    queues.flatMap((q) => q.slice(i, i + 1)),
+  ).flat()
 
 /** Proven findings in the same file, the closest first. */
 const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding): Finding[] =>
@@ -62,6 +94,7 @@ async function cures({ accusation: { file, cure } }: Finding, { accusation }: Fi
 
 function fold(finding: Finding, into: Finding): void {
   finding.state = "dismissed"
+  finding.sameAs = into.id
   finding.reason = `Same defect as ${into.id}: curing one cures the other.`
 }
 
@@ -74,13 +107,14 @@ async function firstOf<T>(items: T[], atOnce: number, holds: (item: T) => Promis
   return items.find((item) => held.has(item))
 }
 
+/** Has one charge shown or dropped. True when it was shown. */
 async function tryOne(
   ctx: RunContext,
   tree: Tree,
   finding: Finding,
   example: Finding | undefined,
   raise: Raise,
-): Promise<void> {
+): Promise<boolean> {
   const charge = finding.accusation
   const original = await Bun.file(join(ctx.root, charge.file))
     .text()
@@ -118,7 +152,7 @@ async function tryOne(
       ].join("\n\n"),
       tools: [
         look(bench),
-        search(bench, pathsOf(tree, "source", "config")),
+        search(bench, pathsOf(tree, ...PRODUCT)),
         run(bench),
         proveTool(async (repro, cure) => {
           const accusation = { ...charge, repro, ...(cure && { cure }) }
@@ -144,10 +178,12 @@ async function tryOne(
   // Nobody tried it and nobody dropped it, so it is still open, and the verdict has to say so.
   if (!verdict && !dropped) {
     finding.state = "accused"
-    return
+    return false
   }
-  finding.state = verdict?.ruling === "proven" ? "proven" : "dismissed"
+  const upheld = verdict?.ruling === "proven"
+  if (!upheld) finding.state = "dismissed"
   finding.reason = dropped ? `Dropped: ${dropped}` : verdict!.reason
   if (verdict) finding.ruling = verdict.ruling
   if (verdict?.receipts[0]) finding.receipt = verdict.receipts[0]
+  return upheld
 }

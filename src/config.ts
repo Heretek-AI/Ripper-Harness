@@ -8,7 +8,19 @@ import { anthropicModel } from "./model/anthropic.ts"
 import { openaiModel } from "./model/openai.ts"
 import type { Model } from "./model/types.ts"
 
-export type SeatName = "hunter" | "confronter" | "prosecutor" | "arbiter" | "clerk" | "inquisitor" | "smith" | "oracle"
+export const SEATS = [
+  "hunter",
+  "confronter",
+  "oathbreaker",
+  "gatekeeper",
+  "prosecutor",
+  "arbiter",
+  "clerk",
+  "inquisitor",
+  "smith",
+  "oracle",
+] as const
+export type SeatName = (typeof SEATS)[number]
 
 interface Provider {
   api: "openai" | "anthropic"
@@ -17,20 +29,45 @@ interface Provider {
   key?: string
 }
 
+interface Chair {
+  model?: string
+  effort?: string
+}
+
+/** What a million tokens cost, in dollars. */
+export interface Price {
+  input: number
+  /** Input the provider had seen before. */
+  cached: number
+  output: number
+}
+
 export interface Settings {
   /** provider/model for every seat that has none of its own. */
   model?: string
-  /** A different model for some seats. An arbiter from another vendor shares fewer blind spots. */
-  seats: Partial<Record<SeatName, string>>
+  /** A model or an effort of its own for some seats. An arbiter from another vendor shares fewer blind spots. */
+  seats: Partial<Record<SeatName, string | Chair>>
+  /** Reasoning effort of every seat that has none of its own. */
   effort?: string
   /** Command that runs one test file, with {file} in it. */
   test?: string
   /** Hard limit on tokens for one run. */
   tokens: number
+  /** Hard limit in dollars for one run. Needs a price for every model that is used. */
+  spend?: number
+  prices: Record<string, Price>
   /** Agents working at once. */
   parallel: number
-  /** Defects planted per lot. */
+  /** Defects planted per reader. */
   salt: number
+  /** Whether readers are told that defects were planted. */
+  forewarn: boolean
+  /** Promises that are tried in one audit, the gravest first. */
+  promises: number
+  /** Doors that are tried in one audit, the odd ones out first. */
+  doors: number
+  /** Defects shown in one part of the project before the other charges there are set aside. */
+  theme: number
   /** Lines of code one auditor is asked to read. Smaller suits smaller models. */
   lot: number
   calm: boolean
@@ -50,8 +87,13 @@ const BUILT_IN: Record<string, Provider> = {
 const DEFAULTS: Settings = {
   seats: {},
   tokens: 4_000_000,
+  prices: {},
   parallel: 4,
   salt: 2,
+  forewarn: true,
+  promises: 160,
+  doors: 60,
+  theme: 8,
   lot: 900,
   calm: false,
   providers: BUILT_IN,
@@ -62,7 +104,8 @@ export const userConfigPath = () =>
 
 export async function loadSettings(root: string): Promise<Settings> {
   const user = await readJson(userConfigPath())
-  const { providers: _, ...project } = await readJson(join(root, ".ripper", "config.json"))
+  // Neither an endpoint nor a limit on what is spent is a project's to set.
+  const { providers: _, spend: __, prices: ___, ...project } = await readJson(join(root, ".ripper", "config.json"))
   const env = process.env.RIPPER_MODEL ? { model: process.env.RIPPER_MODEL } : {}
   const settings = {
     ...DEFAULTS,
@@ -77,9 +120,16 @@ export async function loadSettings(root: string): Promise<Settings> {
     ["parallel", 1],
     ["lot", 1],
     ["salt", 0],
+    ["promises", 0],
+    ["doors", 0],
+    ["theme", 1],
   ] as const)
     if (!Number.isInteger(settings[name]) || settings[name] < least)
       throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)
+  if (settings.spend !== undefined && !(settings.spend > 0))
+    throw new Error(`"spend" has to be a number of dollars above 0, not ${JSON.stringify(settings.spend)}.`)
+  const stranger = Object.keys(settings.seats).find((name) => !(SEATS as readonly string[]).includes(name))
+  if (stranger) throw new Error(`There is no seat called "${stranger}". The seats are ${SEATS.join(", ")}.`)
   return settings
 }
 
@@ -95,17 +145,27 @@ async function readJson(path: string): Promise<Partial<Settings>> {
 
 export class NoModel extends Error {}
 
+/** Who sits where: the model and the effort of a seat, as configured. No effort means that the provider decides. */
+export function chairOf({ seats, model, effort }: Settings, seat: SeatName): Chair {
+  const own = seats[seat]
+  return { ...(model && { model }), ...(effort && { effort }), ...(typeof own === "string" ? { model: own } : own) }
+}
+
 export function modelFor(settings: Settings, seat: SeatName): Model {
-  const id = settings.seats[seat] ?? settings.model
+  const { model: id, effort } = chairOf(settings, seat)
   if (!id)
     throw new NoModel(`No model is set. Put {"model": "provider/model"} in ${userConfigPath()}, or set RIPPER_MODEL.`)
   const slash = id.indexOf("/")
   const provider = settings.providers[id.slice(0, slash)]
   if (slash < 1 || !provider)
     throw new NoModel(`"${id}" names no known provider. Known: ${Object.keys(settings.providers).join(", ")}.`)
+  if (settings.spend !== undefined && !settings.prices[id])
+    throw new NoModel(
+      `"spend" is set, and nothing says what ${id} costs. Add {"prices": {"${id}": {"input": 1, "cached": 0.1, "output": 5}}} to ${userConfigPath()}, in dollars per million tokens.`,
+    )
   const name = id.slice(slash + 1)
   const key = provider.key ? process.env[provider.key] : undefined
-  if (provider.api === "anthropic") return anthropicModel(id, name, provider.url, key, settings.effort)
+  if (provider.api === "anthropic") return anthropicModel(id, name, provider.url, key, effort)
   if (provider.key && !key) throw new NoModel(`${id} needs ${provider.key} in the environment.`)
-  return openaiModel(id, name, provider.url!, key, settings.effort)
+  return openaiModel(id, name, provider.url!, key, effort)
 }

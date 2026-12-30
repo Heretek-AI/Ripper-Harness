@@ -1,7 +1,7 @@
 // Plays every seat on the Reliquary without a model, so the harness can be seen
 // working before anybody has configured a key.
 //
-// The hunters here know the four real defects and can spot most planted ones,
+// The seats here know the six real defects and can spot most planted ones,
 // because they compare what they read with the original. That is cheating, and it
 // is only fit for a demo. One of them also lies, so there is something to refuse.
 import type { SeatName } from "../config.ts"
@@ -14,11 +14,12 @@ const veiled = (path: string) => veil(path, RELIQUARY[path] ?? "").text.split("\
 
 export const lineOf = (known: KnownDefect) => veiled(known.file).findIndex((line) => line.trimEnd() === known.line) + 1
 
-export function charge(known: KnownDefect): Move["calls"][number] {
+export function charge(known: KnownDefect, number?: number): Move["calls"][number] {
   const line = lineOf(known)
   return {
     name: "accuse",
     input: {
+      ...(number && { number }),
       title: known.title,
       file: known.file,
       lines: [line, line],
@@ -45,22 +46,30 @@ const mentioned = (brief: string) =>
 export function planted(files: string[], results: Result[]): Move["calls"] {
   return files.flatMap((file, i) => {
     const original = veiled(file)
-    return (results[i]?.content ?? "").split("\n").flatMap((row) => {
+    const here = [...original]
+    for (const row of (results[i]?.content ?? "").split("\n")) {
       const [n, ...rest] = row.split("\t")
-      const line = Number(n)
-      const code = rest.join("\t")
-      if (!line || code === original[line - 1]?.trimEnd()) return []
-      const cure = original[line - 1]!
+      if (Number(n)) here[Number(n) - 1] = rest.join("\t")
+    }
+    const differs = (n: number) => here[n - 1]?.trimEnd() !== original[n - 1]?.trimEnd()
+    return here.flatMap((_, at) => {
+      const start = at + 1
+      if (!differs(start) || differs(start - 1)) return []
+      let end = start
+      while (differs(end + 1)) end++
+      // Where a check is gone there is nothing to quote, so the line before it is quoted too.
+      const lines = [here.findLastIndex((line, n) => n < start && line.trim().length > 7) + 1, end]
+      const cure = original.slice(start - 1, end).join("\n")
       return [
         {
           name: "accuse",
           input: {
             title: `This should read: ${cure.trim()}`,
             file,
-            lines: [line, line],
-            excerpt: code,
+            lines,
+            excerpt: here.slice(lines[0]! - 1, end).join("\n"),
             why: "The callers expect the opposite.",
-            cure: { start: line, end: line, text: cure },
+            cure: { start, end, text: cure },
           },
         },
       ]
@@ -82,7 +91,7 @@ const hunter: Script = function* (brief, { system }) {
       say: "Something here does not add up. ",
       calls: found.filter((c) => Number(Bun.hash.xxHash32(JSON.stringify(c.input.title) + lens)) % 5 > 0),
     }
-  for (const known of KNOWN.filter((k) => k.lens === lens && files.includes(k.file))) {
+  for (const known of KNOWN.filter((k) => k.by === lens && files.includes(k.file))) {
     yield { say: `${known.why} `, calls: [charge(known)] }
   }
   if (lens === "breaker" && files.includes("src/bell.ts")) {
@@ -154,6 +163,64 @@ const confronter: Script = function* (brief) {
   const other = [...brief.matchAll(/^(\d+)\. /gm)].find((m) => m[1] !== adds?.[1])
   if (other) yield { calls: [{ name: "settle", input: { number: Number(other[1]), ruling: "holds" } }] }
   yield { calls: [{ name: "rest", input: { summary: "Checked every statement." } }] }
+}
+
+/** Picks the promises that a script has something to say about. */
+const clerk: Script = function* (brief) {
+  const numbers = [...brief.matchAll(/^(\d+)\. .*(?:expire after|lent again|Only a keeper)/gm)].map((m) => Number(m[1]))
+  yield {
+    say: "Most of this is talk. A few of these could be broken. ",
+    calls: [{ name: "file", input: { groups: [{ about: "who may do what", gravity: "high", numbers }] } }],
+  }
+}
+
+/** Settles what is left of a list: with the line that asks who is calling, or else by saying that nothing has to. */
+function* settleRest(numbers: number[]): Generator<Move, void, Result[]> {
+  const line = veiled("src/keeper.ts").findIndex((l) => l.includes("caller.rank !==")) + 1
+  const excerpt = 'if (caller.rank !== "keeper") throw new Error'
+  const enforced = (number: number) => ({ number, ruling: "enforced", file: "src/keeper.ts", line, excerpt, why: "" })
+  const said = yield {
+    say: "This line sees to the others. ",
+    calls: numbers.map((number) => ({ name: "answer", input: enforced(number) })),
+  }
+  const moot = numbers.filter((_, i) => said[i]?.failed)
+  if (moot.length > 0)
+    yield { calls: moot.map((number) => ({ name: "answer", input: { number, ruling: "moot", why: "Anybody may." } })) }
+  yield { calls: [{ name: "rest", input: { summary: "Every number is settled." } }] }
+}
+
+const numbersIn = (brief: string) =>
+  [...brief.matchAll(/^ *(\d+)\. (.*)$/gm)].map((m) => ({ n: Number(m[1]), text: m[2]! }))
+
+const oathbreaker: Script = function* (brief) {
+  const broken = numbersIn(brief).flatMap(({ n, text }) => {
+    const about: [string, string][] = [
+      ["expire", "src/session.ts"],
+      ["lent again", "lent out twice"],
+      ["Only a keeper", "strike a name"],
+    ]
+    const word = about.find(([said]) => text.includes(said))?.[1]
+    const known = KNOWN.find((k) => word && (k.file === word || k.title.includes(word)))
+    return known ? [{ n, known }] : []
+  })
+  yield { say: "They promise a lot. ", calls: [{ name: "look", input: { path: "src/keeper.ts" } }] }
+  for (const { n, known } of broken) yield { say: `${known.why} `, calls: [charge(known, n)] }
+  yield* settleRest(numbersIn(brief).flatMap(({ n }) => (broken.some((b) => b.n === n) ? [] : [n])))
+}
+
+const gatekeeper: Script = function* (brief) {
+  const files = mentioned(brief)
+  const seen = yield {
+    say: "Trying the doors. ",
+    calls: files.map((path) => ({ name: "look", input: { path } })),
+  }
+  const calls = planted(files, seen)
+  if (calls.length > 0) yield { say: "Somebody took a lock off here. ", calls }
+  const open = brief.split("`strike`, hung with")[1]
+  const [first] = open ? numbersIn(open) : []
+  const known = KNOWN.find((k) => k.by === "gatekeeper")!
+  if (first) yield { say: `${known.why} `, calls: [charge(known, first.n)] }
+  yield* settleRest(numbersIn(brief).flatMap(({ n }) => (n === first?.n ? [] : [n])))
 }
 
 const PAGE_ZERO = {
@@ -248,7 +315,10 @@ const oracle: Script = function* (brief) {
   }
 }
 
-const SCRIPTS: Partial<Record<SeatName, Script>> = { hunter, confronter, prosecutor, arbiter, smith, oracle }
+const SCRIPTS: Partial<Record<SeatName, Script>> = {
+  ...{ hunter, confronter, clerk, oathbreaker, gatekeeper },
+  ...{ prosecutor, arbiter, smith, oracle },
+}
 
 export const demoModel =
   (pace: number) =>

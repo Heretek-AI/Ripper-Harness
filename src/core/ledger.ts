@@ -150,7 +150,10 @@ export class Ledger {
       const defects = []
       for (const dep of claim.deps.filter((path) => tree.files.some((f) => f.path === path)))
         defects.push(
-          ...defectsIn(dep, await readFile(join(tree.root, dep), "utf8").catch(() => ""), DEFECTS_TRIED, claim.id),
+          ...defectsIn(dep, await readFile(join(tree.root, dep), "utf8").catch(() => ""), {
+            limit: DEFECTS_TRIED,
+            seed: claim.id,
+          }),
         )
       for (const defect of defects.slice(0, DEFECTS_TRIED)) {
         if (await holds((path, text) => (path === defect.file ? defect.text : text))) continue

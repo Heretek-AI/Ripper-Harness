@@ -44,6 +44,7 @@ const wait = (attempt: number, signal: AbortSignal) => pause(500 * 2 ** attempt,
 export function openaiModel(id: string, name: string, url: string, key: string | undefined, effort?: string): Model {
   return {
     id,
+    ...(effort && { effort }),
     open({ system, tools, signal, onText }: OpenOptions): Conversation {
       const messages: WireMessage[] = [{ role: "system", content: system }]
       const session = crypto.randomUUID()

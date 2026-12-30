@@ -299,7 +299,9 @@ async function remember({ state }: View, root: string): Promise<void> {
   if (!report || report.tree !== tree.print) return
   for (const finding of report.findings)
     if (finding.state !== "dismissed") state.docket.set(finding.id, { finding, at: 0 })
-  state.salt = { planted: report.reckoning.planted, caught: report.reckoning.caught, at: 0 }
+  const { planted, caught, grades } = report.reckoning
+  // A report from before the kinds were told apart has none.
+  state.salt = { planted, caught, grades: grades ?? [], at: 0 }
 }
 
 function settingsModel(settings: Settings): string {

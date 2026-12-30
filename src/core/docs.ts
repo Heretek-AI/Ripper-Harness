@@ -25,7 +25,9 @@ const CODE_EXT =
   /\.(tsx?|jsx?|[cm]?[jt]s|py|go|rs|java|rb|php|sh|json|ya?ml|toml|css|html|sql|vue|svelte|kt|swift|c|h|cpp|md)$/
 const PLACEHOLDER = /[<>{}$*…|]|\.\.\.|^~|^\/|:\/\/|^@|^(path|foo|bar|example|your)\b|\b(foo|my|your)[a-z-]*\b|AppName/i
 export async function crossExamine(tree: Tree): Promise<Lie[]> {
-  const docs = pathsOf(tree, "word").filter((path) => /\.(md|mdx|markdown)$/i.test(path) && !HISTORY.test(path))
+  const docs = pathsOf(tree, "word", "prompt").filter(
+    (path) => /\.(md|mdx|markdown)$/i.test(path) && !HISTORY.test(path),
+  )
   if (docs.length === 0) return []
   const facts = await gatherFacts(tree)
   const lies = await Promise.all(
@@ -83,7 +85,7 @@ async function gatherFacts(tree: Tree): Promise<Facts> {
   let hasPackageJson = false
   await Promise.all(
     tree.files
-      .filter((f) => f.kind !== "word" && f.size < 400_000)
+      .filter((f) => f.kind !== "word" && f.kind !== "prompt" && f.size < 400_000)
       .map(async ({ path }) => {
         const text = await readFile(join(tree.root, path), "utf8")
         for (const word of text.match(/[A-Za-z_$][\w$-]*/g) ?? []) {

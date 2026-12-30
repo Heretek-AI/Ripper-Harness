@@ -167,7 +167,7 @@ export async function weighTests(tree: Tree, options: WeighOptions): Promise<Wei
     const targets = await targetsOf(tree, test)
     if (targets.length === 0) return finish("unweighed", 0, 0, "imports no source file, so it could not be weighed")
     const defects: Defect[] = []
-    for (const path of targets) defects.push(...defectsIn(path, await text(path), 200, "weigh"))
+    for (const path of targets) defects.push(...defectsIn(path, await text(path), { limit: 200, seed: "weigh" }))
     // Only code the test names is held against it. A narrow test is not a bad one.
     const named = defects.filter((d) => body.includes(enclosing(d)))
     const chosen = shuffled(named, "weigh").slice(0, limit)
