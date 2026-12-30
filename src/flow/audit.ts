@@ -345,7 +345,8 @@ export function reckon(
   const share = `The readers found ${caught} of ${salt.length} planted defects, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
   const deliberate =
     disputed > 0 ? ` ${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
-  const open = untried > 0 ? ` ${untried} accusation${untried === 1 ? "" : "s"} never went to trial.` : ""
+  const accusations = untried === 1 ? "accusation" : "accusations"
+  const open = untried > 0 ? ` ${untried} ${accusations} never went to trial.` : ""
   if (proven + disputed > 0)
     return {
       ...base,

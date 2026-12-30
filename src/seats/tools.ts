@@ -52,12 +52,10 @@ export function look(bench: Bench, eyes?: Eyes): SeatTool {
       const lines = (await bench.read(path)).split("\n")
       const from = Math.max(1, integer(input, "from", 1))
       const to = Math.min(lines.length, integer(input, "to", lines.length), from + LOOK_LINES - 1)
-      const most = from === to ? LONE_LINE_CHARS : LINE_CHARS
+      const [most, hint] = from === to ? [LONE_LINE_CHARS, ""] : [LINE_CHARS, "; look at this line alone to read on"]
       eyes?.see(path, from, to, (n) => lines[n - 1]!.trimEnd().length <= most)
       const clip = (line: string) =>
-        line.length > most
-          ? `${line.slice(0, most)} (${line.length - most} more characters${from === to ? "" : "; look at this line alone to read on"})`
-          : line
+        line.length > most ? `${line.slice(0, most)} (${line.length - most} more characters${hint})` : line
       const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${clip(line.trimEnd())}`)
       return `${body.join("\n")}${to < lines.length ? `\n(${lines.length - to} more lines)` : ""}`
     },
