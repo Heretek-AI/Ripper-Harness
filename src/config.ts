@@ -128,6 +128,9 @@ export async function loadSettings(root: string): Promise<Settings> {
       throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)
   if (settings.spend !== undefined && !(settings.spend > 0))
     throw new Error(`"spend" has to be a number of dollars above 0, not ${JSON.stringify(settings.spend)}.`)
+  for (const [id, p] of Object.entries(settings.prices))
+    if (!p || !(["input", "cached", "output"] as const).every((k) => Number.isFinite(p[k]) && p[k] >= 0))
+      throw new Error(`"prices.${id}" needs finite non-negative numbers for input, cached and output.`)
   const stranger = Object.keys(settings.seats).find((name) => !(SEATS as readonly string[]).includes(name))
   if (stranger) throw new Error(`There is no seat called "${stranger}". The seats are ${SEATS.join(", ")}.`)
   return settings

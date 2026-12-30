@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import { type Defect, type DefectKind, defectsIn, shuffled } from "../core/mutate.ts"
 import type { Charge } from "../core/proof.ts"
+import { veil } from "../core/veil.ts"
 
 export type Planted = Defect & { caught: boolean }
 
@@ -73,7 +74,7 @@ export function mends({ cure }: Charge, planted: Defect): boolean {
   const last = planted.line + planted.was.split("\n").length - 1
   if (cure.end < planted.line - BESIDE || cure.start > last + BESIDE) return false
   const there = namesIn(rows.slice(cure.start - 1, cure.end).join("\n"))
-  const back = namesIn(cure.text)
+  const back = namesIn(veil(planted.file, cure.text).text)
   const stood = [...namesIn(planted.was)]
   const returned = stood.filter((name) => back.has(name))
   return returned.length >= stood.length * RESTORED && returned.some((name) => !there.has(name))

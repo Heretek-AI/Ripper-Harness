@@ -89,7 +89,8 @@ export async function hunt(ctx: RunContext, tree: Tree, lots: Lot[], docket: Doc
     })
     await read(await enlist(lot, lens, "again"))
   })
-  const awake = shifts.filter((s) => s.end === "closed" && (s.planted.length === 0 || s.planted.some((d) => d.caught)))
+  const salted = new Set(shifts.filter((s) => s.planted.length > 0).map((s) => s.lot.id))
+  const awake = shifts.filter((s) => s.end === "closed" && (!salted.has(s.lot.id) || s.planted.some((d) => d.caught)))
   return new Set(awake.map((s) => s.lot.id)).size
 }
 

@@ -104,10 +104,10 @@ export async function openTerminal({ root, settings, demo, context }: TerminalOp
         absorb(state, event, Date.now())
         redraw()
       }, running.signal)
-      const outcome = await command.run(
-        ctx,
-        name === "ask" ? { words: [words.replace(/^\/ask\s+/, "")], flags: {} } : readArgs(rest),
-      )
+      const parsed = name === "ask" ? { words: [words.replace(/^\/ask\s+/, "")], flags: {} } : readArgs(rest)
+      if (parsed.flags.spend !== undefined)
+        throw new Error("--spend is set when starting ripper, not inside a terminal command.")
+      const outcome = await command.run(ctx, parsed)
       // An audit's verdict has said it all. The audit inside a build has not.
       const spoken = name === "audit" && state.entries.at(-1)?.kind === "reckoning"
       if (running.signal.aborted) say("Stopped.", "warn")

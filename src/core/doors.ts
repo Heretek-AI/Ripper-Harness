@@ -86,12 +86,23 @@ function hungInScript(path: string, text: string): Door[] {
     return true
   })
   /** The function a value stands for, also when it was wrapped on the way: `asyncHandler(fn)`, `fn.bind(this)`. */
-  const behind = (value: unknown): Node | undefined => {
+  const behind = (value: unknown, seen = new Set<Node>()): Node | undefined => {
     if (!isNode(value)) return undefined
     const node = bare(value)
+    if (seen.has(node)) return undefined
+    seen.add(node)
     if (isFunction(node)) return node
     if (!/CallExpression$/.test(node.type)) return functions.get(nameOf(node) ?? "")
-    return nodesIn(field(node, "arguments")).map(bare).find(isFunction)
+    const callee = field(node, "callee")
+    if (isNode(callee) && callee.type === "MemberExpression" && nameOf(field(callee, "property")) === "bind") {
+      const bound = behind(field(callee, "object"), seen)
+      if (bound) return bound
+    }
+    for (const arg of nodesIn(field(node, "arguments"))) {
+      const inner = behind(arg, seen)
+      if (inner) return inner
+    }
+    return undefined
   }
   const doors: Door[] = []
   const hang = (name: string, kind: string, node: Node, habits: string[]) =>
@@ -108,9 +119,11 @@ function hungInScript(path: string, text: string): Door[] {
     if (/^(Optional)?CallExpression$/.test(node.type)) {
       const { callee, args } = callOf(node)
       const objects = args.map(bare).filter((arg) => arg.type === "ObjectExpression")
+      let describedDoor = false
       for (const object of objects) {
         const door = described(object, behind)
         if (!door) continue
+        describedDoor = true
         heard.add(object)
         hang(door.name, `${callee}({ ${door.handler} })`, node, door.habits)
       }
@@ -119,7 +132,7 @@ function hungInScript(path: string, text: string): Door[] {
       const handler = rest.findLast(
         (arg) => behind(arg) || (arg === rest.at(-1) && /^(Identifier|MemberExpression)$/.test(bare(arg).type)),
       )
-      if (name && handler && objects.length === 0 && hangs(callee, name)) {
+      if (name && handler && !describedDoor && hangs(callee, name)) {
         const guards = rest.filter((arg) => arg !== handler).flatMap((arg) => nameOf(arg) ?? callOf(arg).callee)
         hang(name, callee, node, [
           ...guards.filter(Boolean).map((g) => `goes through \`${g}\``),
