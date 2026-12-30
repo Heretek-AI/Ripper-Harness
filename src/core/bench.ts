@@ -72,6 +72,9 @@ export interface BenchOptions {
   signal?: AbortSignal
 }
 
+/** Repros of runaway loops have eaten all memory there was. When Linux looks for somebody to kill, it should find them and not Ripper. */
+const FIRST_TO_GO = '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"'
+
 export class Bench {
   private constructor(
     readonly dir: string,
@@ -168,7 +171,8 @@ export class Bench {
     this.signal?.throwIfAborted()
     const started = performance.now()
     const env = Object.fromEntries(PASS_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])))
-    const proc = Bun.spawn(this.jail === "bwrap" ? this.jailed(command) : ["sh", "-c", command], {
+    const words = this.jail === "bwrap" ? this.jailed(command) : ["sh", "-c", command]
+    const proc = Bun.spawn(["sh", "-c", FIRST_TO_GO, "sh", ...words], {
       cwd: this.dir,
       env: { ...env, CI: "1", NO_COLOR: "1" },
       stdin: "ignore",
