@@ -53,14 +53,16 @@ export function plainLog(write: (line: string) => void, color: boolean, verbose:
             `${mark("ash", "dismissed")}${id} ${at} ${a.title}\n${" ".repeat(12)}${paint("ash", reason ?? "")}`,
           )
         // Proven is announced once the arbiter has said what it means.
-        if ((state === "proven" || state === "disputed") && summary)
+        if ((state === "proven" || state === "disputed") && summary) {
+          const grade = severity ? paint("ash", ` [${severity}]`) : ""
           return write(
             [
-              `${mark(state === "proven" ? "blood" : "brass", state)}${id} ${at} ${summary}${severity ? paint("ash", ` [${severity}]`) : ""}`,
+              `${mark(state === "proven" ? "blood" : "brass", state)}${id} ${at} ${summary}${grade}`,
               ...(breaks ? [paint("ash", `${breaks.file}:${breaks.line} promises: ${breaks.text}`)] : []),
               paint("ash", reason ?? ""),
             ].join(`\n${" ".repeat(12)}`),
           )
+        }
         return
       }
       case "weighed": {

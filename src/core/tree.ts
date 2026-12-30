@@ -65,14 +65,19 @@ export function kindOf(path: string): Kind {
 /** Written for people, whatever a program does with files of that name. */
 const FOR_PEOPLE =
   /(^|\/)(README|CHANGELOG|HISTORY|LICENSE|NOTICE|AUTHORS|CONTRIBUTING|SECURITY|AGENTS|CLAUDE|GEMINI)[^/]*$/i
-const PROMPT_PLACE = /^(?!\.|.*\/\.)(.*\/)?(agents?|commands?|prompts?|skills?|modes?|personas?|roles?)\//i
+const PROMPT_PLACE = /^(agent|command|prompt|skill|mode|persona|role)s?$/i
+/** A hidden folder holds what somebody told his own tools. */
+function isPromptPlace(path: string): boolean {
+  const places = path.split("/")
+  return !places.some((place) => place.startsWith(".")) && places.slice(0, -1).some((place) => PROMPT_PLACE.test(place))
+}
 /** A text that code loads from beside itself: `import HELP from "./help.txt"`, `//go:embed prompts/*.md`. */
-const LOADED = /["'`](\.{1,2}\/[\w./@-]+\.(?:txt|mdx?|markdown))["'`]|go:embed\s+(?:all:)?([\w./-]+)/g
+const LOADED = [/["'`](\.{1,2}\/[\w./@-]+\.(?:txt|mdx?|markdown))["'`]/g, /go:embed\s+(?:all:)?([\w./-]+)/g]
 
 /** Some prose is part of the program: texts that the code loads, and what it tells its own agents. */
 function promoted({ path }: TreeFile, body: Buffer, loaded: readonly string[]): Kind {
   if (FOR_PEOPLE.test(path) || TEST_PATH.test(path)) return "word"
-  if (PROMPT_PLACE.test(path) && /^---\r?\n[\s\S]*?\n---/.test(body.toString("utf8"))) return "prompt"
+  if (isPromptPlace(path) && /^---\r?\n[\s\S]*?\n---/.test(body.toString("utf8"))) return "prompt"
   return loaded.some((from) => path === from || path.startsWith(`${from}/`)) ? "config" : "word"
 }
 
@@ -94,8 +99,9 @@ export async function survey(root: string, known?: string[]): Promise<Tree> {
     files.push(file)
     if (file.kind === "word") words.set(file, body)
     if (file.kind !== "source") continue
-    for (const [, beside, embedded] of body.toString("utf8").matchAll(LOADED))
-      loaded.add(join(dirname(path), beside ?? embedded!).replace(/\/$/, ""))
+    const text = body.toString("utf8")
+    for (const [, beside] of LOADED.flatMap((load) => [...text.matchAll(load)]))
+      loaded.add(join(dirname(path), beside!).replace(/\/$/, ""))
   }
   for (const [file, body] of words) file.kind = promoted(file, body, [...loaded])
   return { root, files, print: sha(files.map((f) => `${f.path}\0${f.hash}`).join("\n")) }

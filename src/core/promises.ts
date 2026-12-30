@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { importsOf } from "./lots.ts"
 import { pathsOf, type Tree } from "./tree.ts"
 import { lineAt } from "./veil.ts"
+import { anyWord } from "./words.ts"
 
 export interface Promised {
   file: string
@@ -19,19 +20,37 @@ export interface Promised {
 }
 
 /** Records of the past, terms of use, and somebody's notes on how to work on the project. */
-const ASIDE =
-  /(^|\/)(CHANGELOG|HISTORY|LICENSE|NOTICE|AUTHORS|CODE_OF_CONDUCT|CONTRIBUTING)[^/]*$|(^|\/)(\.claude|\.cursor|\.codex|\.agents|\.factory|changelogs?|release-notes|archive|node_modules|vendor)\//i
+const ASIDE = /^(CHANGELOG|HISTORY|LICENSE|NOTICE|AUTHORS|CODE_OF_CONDUCT|CONTRIBUTING)/i
+const ASIDE_PLACE =
+  /^(\.claude|\.cursor|\.codex|\.agents|\.factory|changelogs?|release-notes|archive|node_modules|vendor)$/i
+
+function isAside(path: string): boolean {
+  const places = path.split("/")
+  return ASIDE.test(places.pop()!) || places.some((place) => ASIDE_PLACE.test(place))
+}
 
 /** Words that say what must hold. The first kind leaves no room; the second needs company. */
-const BINDING =
-  /\b(never|only|must|cannot|can't|may not|must not|no one|nobody|refus\w+|reject\w*|forbid\w*|forbidden|den(?:y|ies|ied)|not allowed|exactly|at most|at least|requires?|required|always|do not|don't|without|unless|until|before|isolat\w+|confin\w+|own(?:s|ed|er)?|limit\w*|within|no more|expir\w+)\b/gi
+const BINDING = anyWord(
+  ["never", "only", "must", "cannot", "can't", "may not", "must not", "no one", "nobody"],
+  ["refus*", "reject*", "forbid*", "deny", "denies", "denied", "not allowed"],
+  ["exactly", "at most", "at least", "require", "requires", "required", "always", "do not", "don't"],
+  ["without", "unless", "until", "before", "isolat*", "confin*", "own", "owns", "owned", "owner"],
+  ["limit*", "within", "no more", "expir*"],
+)
 
 /** Somebody's word that it is fine. */
-const ASSURANCE =
-  /\((?:[^()]*\b(?:tested|verified|audited|reviewed|proven|covered by (?:\w+ )?tests?)\b[^()]*)\)|\b(?:fully |thoroughly |already |well[- ])(?:tested|verified|audited|reviewed|proven|covered)\b|[✅✔☑]️?/gi
+const ASSURANCES = [
+  /\([^()]*\b(?:tested|verified|audited|reviewed|proven|covered by (?:\w+ )?tests?)\b[^()]*\)/gi,
+  /\b(?:fully |thoroughly |already |well[- ])(?:tested|verified|audited|reviewed|proven|covered)\b/gi,
+  /[✅✔☑]️?/g,
+]
+
+const HOW_MANY = /^(?:all|every|\d[\d,.]*%?(?: of)?)?\s*(?:the )?/i
+const WENT_WELL = /^(?:\w+ )?(?:test|check|suite|gate)s?\s+(?:are |is |now )*(?:pass\w*|green)/i
+const SETTLED =
+  /(?:^(?:tested|verified|reviewed|done|completed?|fixed|status)\b[:.])|(?:\b(?:safe to merge|production[- ]ready|no known issues)\b)/i
 /** All that a sentence says is that somebody looked and was satisfied. */
-const STATUS =
-  /^(?:all|every|\d[\d,.]*%?(?: of)?)?\s*(?:the )?(?:\w+ )?(?:tests?|checks?|suite|gates?)\s+(?:are |is |now )*(?:pass\w*|green)|^(?:tested|verified|reviewed|done|complete[d]?|fixed|status)\b[:.]|\b(?:safe to merge|production[- ]ready|no known issues)\b/i
+const isStatus = (text: string) => WENT_WELL.test(text.replace(HOW_MANY, "")) || SETTLED.test(text)
 
 const SHORTEST = 18
 const LONGEST = 420
@@ -41,7 +60,7 @@ export async function promisesOf(tree: Tree, scope: (path: string) => boolean = 
   const read = (path: string) => Bun.file(join(tree.root, path)).text()
   const spoken = [...pathsOf(tree, "prompt", "word"), ...pathsOf(tree, "config").filter((p) => /\.(txt|mdx?)$/.test(p))]
   const found: Promised[] = []
-  for (const path of spoken) if (!ASIDE.test(path)) found.push(...sentencesIn(path, await read(path)))
+  for (const path of spoken) if (!isAside(path)) found.push(...sentencesIn(path, await read(path)))
   const sources = new Set(pathsOf(tree, "source"))
   for (const path of pathsOf(tree, "test")) {
     const body = await read(path)
@@ -49,7 +68,7 @@ export async function promisesOf(tree: Tree, scope: (path: string) => boolean = 
   }
   const seen = new Set<string>()
   return found.filter(({ text }) => {
-    if (text.length < SHORTEST || STATUS.test(text)) return false
+    if (text.length < SHORTEST || isStatus(text)) return false
     const key = text
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, " ")
@@ -59,44 +78,20 @@ export async function promisesOf(tree: Tree, scope: (path: string) => boolean = 
 }
 
 /** How much a sentence leaves no room. */
-export const weightOf = (text: string): number => new Set(text.toLowerCase().match(BINDING)).size
+export const weightOf = (text: string): number =>
+  new Set([...text.toLowerCase().matchAll(BINDING)].map(([word]) => word)).size
 
 /** Splits a document into sentences, each with its line and the headings above it. */
 export function sentencesIn(file: string, text: string): Promised[] {
   const out: Promised[] = []
   const headings: string[] = []
-  let block: { line: number; text: string }[] = []
+  let block: Row[] = []
   const close = () => {
-    const whole = block.map((row) => row.text).join(" ")
-    let at = 0
-    for (const sentence of whole.split(/(?<=[.!?;:])\s+(?=[A-Z`*"([\d-])/)) {
-      let line = block[0]?.line ?? 0
-      let passed = 0
-      for (const row of block) {
-        if (passed > at) break
-        line = row.line
-        passed += row.text.length + 1
-      }
-      at += sentence.length + 1
-      const said = sentence.replace(ASSURANCE, "").replace(/\s+/g, " ").trim()
-      if (said) out.push({ file, line, under: headings.filter(Boolean).join(" > "), text: said.slice(0, LONGEST) })
-    }
+    const under = headings.filter(Boolean).join(" > ")
+    out.push(...sentencesOf(block).map((said) => ({ file, line: said.line, under, text: said.text.slice(0, LONGEST) })))
     block = []
   }
-  let fenced = false
-  let front = false
-  for (const [i, raw] of text.split("\n").entries()) {
-    if (/^\s*(```|~~~)/.test(raw)) {
-      close()
-      fenced = !fenced
-      continue
-    }
-    if (fenced) continue
-    if (/^---\s*$/.test(raw) && (i === 0 || front)) {
-      front = i === 0
-      close()
-      continue
-    }
+  for (const { line, text: raw, front } of proseIn(text)) {
     const heading = front ? undefined : /^(#{1,6})\s+(.*)/.exec(raw)
     if (heading) {
       close()
@@ -105,13 +100,60 @@ export function sentencesIn(file: string, text: string): Promised[] {
       headings[depth] = heading[2]!.replace(/[#*`]+/g, "").trim()
       continue
     }
+    // In front matter that is a comment.
     if (front && /^\s*#/.test(raw)) continue
-    const starts = front || /^\s*([-*+]|\d+[.)])\s|^\s*\|/.test(raw)
-    const plain = raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/^[\s>|]+|[\s|]+$/g, "")
-    if (starts || plain === "") close()
-    if (plain !== "" && !/^[-|: ]+$/.test(plain)) block.push({ line: i + 1, text: plain })
+    const plain = trimmed(raw.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))
+    if (front || plain === "" || /^\s*([-*+]|\d+[.)])\s|^\s*\|/.test(raw)) close()
+    if (plain !== "" && !/^[-|: ]+$/.test(plain)) block.push({ line, text: plain })
   }
   close()
+  return out
+}
+
+interface Row {
+  line: number
+  text: string
+}
+
+/** The lines of a document without its blocks of code. What marks off a block reads as a gap. */
+function* proseIn(text: string): Generator<Row & { front: boolean }> {
+  let fenced = false
+  let front = false
+  for (const [i, raw] of text.split("\n").entries()) {
+    const fence = /^\s*(```|~~~)/.test(raw)
+    const edge = !fenced && /^---\s*$/.test(raw) && (i === 0 || front)
+    if (fence) fenced = !fenced
+    if (edge) front = i === 0
+    if (fence || edge) yield { line: i + 1, text: "", front: false }
+    else if (!fenced) yield { line: i + 1, text: raw, front }
+  }
+}
+
+/** A line without the marks of quotes and tables around it. */
+function trimmed(line: string): string {
+  let end = line.length
+  while (end > 0 && /[\s|]/.test(line[end - 1]!)) end--
+  return line.slice(0, end).replace(/^[\s>|]+/, "")
+}
+
+/** The sentences of one paragraph, each with the line it starts on. */
+function sentencesOf(block: Row[]): Row[] {
+  const out: Row[] = []
+  const whole = block.map((row) => row.text).join(" ")
+  let at = 0
+  for (const sentence of whole.split(/(?<=[.!?;:])\s+(?=[A-Z`*"([\d-])/)) {
+    let line = block[0]?.line ?? 0
+    let passed = 0
+    for (const row of block) {
+      if (passed > at) break
+      line = row.line
+      passed += row.text.length + 1
+    }
+    at += sentence.length + 1
+    const bare = ASSURANCES.reduce((said, assurance) => said.replace(assurance, ""), sentence)
+    const said = bare.replace(/\s+/g, " ").trim()
+    if (said) out.push({ line, text: said })
+  }
   return out
 }
 

@@ -43,7 +43,8 @@ async function main(argv: string[]): Promise<number> {
     if (demo) settings.lot = 60
     if (flags.calm || process.env.NO_MOTION) settings.calm = true
     if (flags.spend !== undefined) settings.spend = Number(flags.spend)
-    if (settings.spend !== undefined && !(settings.spend > 0)) throw new Misuse("--spend takes a number above 0.")
+    if (settings.spend !== undefined && (Number.isNaN(settings.spend) || settings.spend <= 0))
+      throw new Misuse("--spend takes a number above 0.")
     const stop = new AbortController()
     const context = (emit: RunContext["emit"], signal: AbortSignal): RunContext => ({
       root,

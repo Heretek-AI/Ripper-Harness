@@ -39,43 +39,42 @@ const refuses = (statement: string) => LEAVES.test(statement) && !TURNS.test(sta
 /** A refusal longer than this does more than refuse. */
 const REFUSAL_LINES = 8
 
+const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length
+
 /** Where something is refused: an `if` whose last act is to leave. */
 function* refusalsIn(text: string): Generator<{ index: number; text: string }> {
   const lines = text.split("\n")
-  const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length
   let index = 0
   for (const [i, line] of lines.entries()) {
-    const at = index
+    const refusal = refusalAt(lines, i)
+    if (refusal) yield { index, text: refusal }
     index += line.length + 1
-    const opening = /^[ \t]+if\b(.*)$/.exec(line)?.[1]
-    if (opening === undefined) continue
-    const oneLine = /^ ?\(.*\) (\w.*)$/.exec(opening)?.[1]
-    if (oneLine && !/[{(,]$/.test(line)) {
-      if (refuses(oneLine)) yield { index: at, text: line }
-      continue
-    }
-    const braces = line.trimEnd().endsWith("{")
-    if (!braces && !line.trimEnd().endsWith(":")) continue
-    let end = i + 1
-    while (
-      end < lines.length &&
-      end - i <= REFUSAL_LINES &&
-      (!lines[end]!.trim() || indentOf(lines[end]!) > indentOf(line))
-    )
-      end++
-    const body = lines.slice(i + 1, end).filter((l) => l.trim())
-    if (end - i > REFUSAL_LINES || body.length === 0 || (braces && lines[end]?.trim() !== "}")) continue
-    const margin = Math.min(...body.map(indentOf))
-    const last = body.findLast((l) => indentOf(l) === margin && !/^\s*[)\]}]/.test(l))
-    if (last && refuses(last.trim()))
-      yield {
-        index: at,
-        text: lines
-          .slice(i, braces ? end + 1 : end)
-          .join("\n")
-          .trimEnd(),
-      }
   }
+}
+
+/** The refusal that starts on this line, whole. */
+function refusalAt(lines: string[], i: number): string | undefined {
+  const line = lines[i]!
+  const opening = /^[ \t]+if\b(.*)$/.exec(line)?.[1]
+  if (opening === undefined) return undefined
+  const oneLine = /^ ?\(.*\) (\w.*)$/.exec(opening)?.[1]
+  if (oneLine && !/[{(,]$/.test(line)) return refuses(oneLine) ? line : undefined
+  const braces = line.trimEnd().endsWith("{")
+  if (!braces && !line.trimEnd().endsWith(":")) return undefined
+  const inside = (l: string) => !l.trim() || indentOf(l) > indentOf(line)
+  const after = lines.slice(i + 1, i + REFUSAL_LINES + 1).findIndex((l) => !inside(l))
+  // Either it is too long, or it is what the file ends with.
+  if (after === -1 && lines.length > i + REFUSAL_LINES) return undefined
+  const end = after === -1 ? lines.length : i + 1 + after
+  if (braces && lines[end]?.trim() !== "}") return undefined
+  const body = lines.slice(i + 1, end).filter((l) => l.trim())
+  const margin = Math.min(...body.map(indentOf))
+  const last = body.findLast((l) => indentOf(l) === margin && !/^\s*[)\]}]/.test(l))
+  if (!last || !refuses(last.trim())) return undefined
+  return lines
+    .slice(i, braces ? end + 1 : end)
+    .join("\n")
+    .trimEnd()
 }
 
 /** A call by one of these names is a check, whether or not its result is used. */
@@ -147,7 +146,8 @@ const STRICT: ReadonlySet<Family> = new Set(["c", "nested"])
 function stillUsed(text: string, start: number, end: number): boolean {
   const around = `${text.slice(Math.max(0, start - 1500), start)} ${text.slice(end, end + 1500)}`
   const names = text.slice(start, end).match(/\b[a-z]\w*\b/g) ?? []
-  return names.every((name) => (around.match(new RegExp(`\\b${name}\\b`, "g"))?.length ?? 0) !== 1)
+  const uses = (name: string) => [...around.matchAll(new RegExp(String.raw`\b${name}\b`, "g"))].length
+  return names.every((name) => uses(name) !== 1)
 }
 
 interface Wish {
@@ -189,45 +189,53 @@ export function defectsIn(path: string, text: string, wish: Wish): Defect[] {
   const { limit, seed, subtleOnly = false, within, kinds } = wish
   const ground = groundOf(path, text)
   if (!ground) return []
-  const { family, zones, lines, program: original } = ground
-  /** The defect at one place, unless it lies elsewhere, breaks the file or changes nothing. */
-  const plantAt = ({ index: start, was, to, kind }: Site): Defect | undefined => {
-    const end = start + was.length
-    const first = end - was.trimStart().length
-    if (zones[kind === "altered" ? start : first] !== CODE || zones[end - 1] !== CODE) return undefined
-    const hole = kind !== "altered"
-    if (hole && family === "python" && continued(text, zones, start)) return undefined
-    // Without its `if`, an `else` hangs in the air. Where nothing here can compile, that has to be seen from outside.
-    if (hole && /^\s*(else|elif|catch|except|finally)\b/.test(text.slice(end))) return undefined
-    if (hole && STRICT.has(family) && !stillUsed(text, first, end)) return undefined
-    const line = lineAt(text, first)
-    if (within && !within.some(([from, last]) => line >= from && line <= last)) return undefined
-    const before = lines[line - 1]!.trim()
-    if (/^(import|export \* |package |use |from |type |interface )/.test(before)) return undefined
-    const mutated = text.slice(0, start) + to + text.slice(end)
-    if (family === "js") {
-      const program = compile(path, mutated)
-      if (program === undefined || program === original) return undefined
-    }
-    const after = hole ? "(removed)" : mutated.split("\n")[line - 1]!.trim()
-    const more = was.trim().includes("\n") ? " ..." : ""
-    return {
-      kind,
-      file: path,
-      line,
-      was: hole ? was.trim() : before,
-      change: `${before}${more}  =>  ${after}`,
-      text: mutated,
-    }
-  }
   const found: Defect[] = []
-  const sites = sitesIn(text, family, subtleOnly).filter((site) => !kinds || kinds.includes(site.kind))
+  const sites = sitesIn(text, ground.family, subtleOnly).filter((site) => !kinds || kinds.includes(site.kind))
   for (const site of shuffled(sites, `${seed}:${path}`)) {
     if (found.length >= limit) break
-    const defect = plantAt(site)
+    const defect = plantAt(site, path, text, ground, within)
     if (defect) found.push(defect)
   }
   return found
+}
+
+/** The defect at one place, unless it lies elsewhere, breaks the file or changes nothing. */
+function plantAt(site: Site, path: string, text: string, ground: Ground, within: Wish["within"]): Defect | undefined {
+  const { index: start, was, to, kind } = site
+  const { family, zones, lines, program: original } = ground
+  const end = start + was.length
+  const first = end - was.trimStart().length
+  const hole = kind !== "altered"
+  if (zones[hole ? first : start] !== CODE || zones[end - 1] !== CODE) return undefined
+  if (hole && givesItselfAway(text, start, end, ground)) return undefined
+  const line = lineAt(text, first)
+  if (within && !within.some(([from, last]) => line >= from && line <= last)) return undefined
+  const before = lines[line - 1]!.trim()
+  if (/^(import|export \* |package |use |from |type |interface )/.test(before)) return undefined
+  const mutated = text.slice(0, start) + to + text.slice(end)
+  if (family === "js") {
+    const program = compile(path, mutated)
+    if (program === undefined || program === original) return undefined
+  }
+  const after = hole ? "(removed)" : mutated.split("\n")[line - 1]!.trim()
+  const more = was.trim().includes("\n") ? " ..." : ""
+  return {
+    kind,
+    file: path,
+    line,
+    was: hole ? was.trim() : before,
+    change: `${before}${more}  =>  ${after}`,
+    text: mutated,
+  }
+}
+
+/** Whether what stands around a hole would no longer compile. Where nothing here can compile, that has to be seen from outside. */
+function givesItselfAway(text: string, start: number, end: number, { family, zones }: Ground): boolean {
+  if (family === "python" && continued(text, zones, start)) return true
+  // Without its `if`, an `else` hangs in the air.
+  if (/^\s*(else|elif|catch|except|finally)\b/.test(text.slice(end))) return true
+  const first = end - text.slice(start, end).trimStart().length
+  return STRICT.has(family) && !stillUsed(text, first, end)
 }
 
 /** The rest of an expression, on a line of its own, looks like a call that is a statement. */

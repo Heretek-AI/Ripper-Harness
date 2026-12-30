@@ -152,6 +152,8 @@ app.post("/limited", { limit: 5 }, save)`
     ["/wrapped", true],
     ["/limited", true],
   ])
+  const python = `@app.route("/strike", methods=["POST"])\n@login_required\ndef strike():\n    pass\n`
+  expect(doorsIn("a.py", python)).toMatchObject([{ name: "/strike", habits: ["carries `@login_required`"] }])
 })
 
 /** What is a comment, and what only looks like one. A gap stands for everything withheld. */

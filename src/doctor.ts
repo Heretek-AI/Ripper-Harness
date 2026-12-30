@@ -23,13 +23,8 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   )
   add("git", Bun.which("git") !== null, Bun.which("git") ? "found" : "missing. Patches and claims need it")
   add("gh", true, Bun.which("gh") ? "found; claims --pr works" : "not found. Only claims --pr needs it")
-  const chairs = new Map<string, SeatName[]>()
   try {
-    for (const seat of SEATS) {
-      const { id, effort } = modelFor(settings, seat)
-      const chair = `${id}${effort ? `, effort ${effort},` : ""}`
-      chairs.set(chair, [...(chairs.get(chair) ?? []), seat])
-    }
+    const chairs = chairsOf(settings)
     for (const [chair, names] of chairs)
       add("model", true, `${chair} for ${names.length === SEATS.length ? "every seat" : names.join(", ")}`)
     if (call) for (const names of chairs.values()) add("call", ...(await tryCall(settings, names[0]!)))
@@ -44,6 +39,14 @@ export async function examine(root: string, settings: Settings, call: boolean): 
   else if (runner && files.length === 0) add("tests", true, "there are no test files here yet")
   else add("tests", false, 'cannot tell how to run one test file. Set "test" in .ripper/config.json')
   return symptoms
+}
+
+/** Which seats share a model and an effort. */
+function chairsOf(settings: Settings): Map<string, SeatName[]> {
+  return Map.groupBy(SEATS, (seat) => {
+    const { id, effort } = modelFor(settings, seat)
+    return effort ? `${id}, effort ${effort},` : id
+  })
 }
 
 async function tryCall(settings: Settings, seat: SeatName): Promise<[boolean, string]> {

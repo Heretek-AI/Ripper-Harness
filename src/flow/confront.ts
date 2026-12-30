@@ -5,16 +5,20 @@ import { importsOf, type Lot } from "../core/lots.ts"
 import { namesOfTests } from "../core/promises.ts"
 import { pathsOf, type Tree } from "../core/tree.ts"
 import { type Testimony, veil } from "../core/veil.ts"
+import { anyWord } from "../core/words.ts"
 import { integer, type SeatTool, text } from "../seats/run.ts"
 import type { Emit } from "./events.ts"
 
-const ASSERTIVE =
-  /\b(always|never|must|only|cannot|can't|guarantee\w*|ensure\w*|safe\w*|valid\w*|return\w*|throw\w*|reject\w*|null|undefined|empty|at most|at least|exactly|already|atomic\w*|sanitiz\w*|escap\w*|TODO|FIXME|HACK|assum\w*)\b/gi
+const ASSERTIVE = anyWord(
+  ["always", "never", "must", "only", "cannot", "can't", "at most", "at least", "exactly", "already"],
+  ["guarantee*", "ensure*", "safe*", "valid*", "atomic*", "sanitiz*", "escap*", "assum*"],
+  ["return*", "throw*", "reject*", "null", "undefined", "empty", "TODO", "FIXME", "HACK"],
+)
 const MAX_STATEMENTS = 40
 
 /** What claims the most comes first. */
 function weighed(statements: Testimony[]): Testimony[] {
-  const weight = (s: Testimony) => s.text.match(ASSERTIVE)?.length ?? 0
+  const weight = (s: Testimony) => [...s.text.matchAll(ASSERTIVE)].length
   return statements
     .filter((s) => s.text.length > 12)
     .sort((a, b) => weight(b) - weight(a))

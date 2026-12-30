@@ -19,13 +19,11 @@ export const nodesIn = (value: unknown): Node[] => (Array.isArray(value) ? value
 const ASIDE = new Set(["loc", "leadingComments", "trailingComments", "innerComments", "extra", "tokens", "errors"])
 
 export const childrenOf = (node: Node): Node[] =>
-  Object.entries(node).flatMap(([key, value]) =>
-    ASIDE.has(key) ? [] : Array.isArray(value) ? nodesIn(value) : isNode(value) ? [value] : [],
-  )
+  Object.entries(node).flatMap(([key, value]) => (ASIDE.has(key) ? [] : nodesIn([value].flat())))
 
 /** The program in a file, or undefined when it does not parse. */
 export function syntaxOf(path: string, text: string): Node | undefined {
-  const jsx = /\.[cm]?tsx?$/.test(path) ? path.endsWith("x") : true
+  const jsx = !/\.[cm]?ts$/.test(path)
   try {
     const file = parse(text, {
       sourceType: "unambiguous",
@@ -63,6 +61,6 @@ export function nameOf(value: unknown): string | undefined {
   const node = bare(value)
   if (node.type === "Identifier" || node.type === "PrivateName") return String(field(node, "name"))
   if (node.type === "StringLiteral") return String(field(node, "value"))
-  if (/MemberExpression$/.test(node.type)) return nameOf(field(node, "property"))
+  if (node.type.endsWith("MemberExpression")) return nameOf(field(node, "property"))
   return undefined
 }

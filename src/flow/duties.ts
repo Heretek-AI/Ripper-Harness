@@ -116,8 +116,13 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[]):
       seat: `P${String(i + 1).padStart(2, "0")} oathbreaker`,
       role: "oathbreaker",
       duties: own.map((promise) => ({ kind: "promise", ...promise, ruling: "open" })),
-      brief: (duties) =>
-        `Promises:\n${duties.map((d, n) => `${n + 1}. ${d.text}\n   (${d.file}${d.under && `, under "${d.under}"`})`).join("\n")}`,
+      brief: (duties) => {
+        const listed = duties.map((d, n) => {
+          const under = d.under && `, under "${d.under}"`
+          return `${n + 1}. ${d.text}\n   (${d.file}${under})`
+        })
+        return `Promises:\n${listed.join("\n")}`
+      },
       planted: [],
     }),
   )
@@ -246,7 +251,7 @@ async function pick(
   }
   let place = ""
   const listed = sentences.map((said, i) => {
-    const here = `${said.file}${said.under && ` > ${said.under}`}`
+    const here = [said.file, said.under].filter(Boolean).join(" > ")
     const head = here === place ? "" : `\n${here}\n`
     place = here
     return `${head}${i + 1}. ${said.text}`
@@ -377,8 +382,10 @@ function behind(door: Door, pieces: Piece[]): [number, number][] {
   const reached = new Set(
     [...pieces.keys()].filter((i) => pieces[i]!.to >= door.lines[0] && pieces[i]!.from <= door.lines[1]),
   )
-  for (let step = 0; step < 2; step++)
-    for (const i of [...reached]) for (const j of pieces[i]!.ties.keys()) reached.add(j)
+  for (let step = 0; step < 2; step++) {
+    const next = [...reached].flatMap((i) => [...pieces[i]!.ties.keys()])
+    for (const i of next) reached.add(i)
+  }
   return [...reached].map((i) => [pieces[i]!.from, pieces[i]!.to])
 }
 
@@ -429,7 +436,10 @@ export function answer(duties: Duty[], bench: Bench, tree: Tree): SeatTool {
       },
       required: ["number", "ruling", "why"],
     },
-    brief: (i) => `#${i.number} ${i.ruling} ${i.file ? `${i.file}:${i.line}` : String(i.why ?? "")}`,
+    brief: ({ number, ruling, file, line, why }) => {
+      const shows = file ? [file, line].join(":") : String(why ?? "")
+      return `#${number} ${ruling} ${shows}`
+    },
     async run(input) {
       const duty = duties[integer(input, "number") - 1]
       if (!duty) return { content: `There is no number ${input.number}.`, failed: true }

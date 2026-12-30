@@ -130,7 +130,7 @@ export async function loadSettings(root: string): Promise<Settings> {
   ] as const)
     if (!Number.isInteger(settings[name]) || settings[name] < least)
       throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)
-  if (settings.spend !== undefined && !(settings.spend > 0))
+  if (settings.spend !== undefined && (!Number.isFinite(settings.spend) || settings.spend <= 0))
     throw new Error(`"spend" has to be a number of dollars above 0, not ${JSON.stringify(settings.spend)}.`)
   for (const [id, p] of Object.entries(settings.prices))
     if (!p || !(["input", "cached", "output"] as const).every((k) => Number.isFinite(p[k]) && p[k] >= 0))

@@ -96,14 +96,19 @@ function longestList(node: Node): Node[] {
   return best
 }
 
-const OPENS =
-  /^(?:export |pub(?:\([^)]*\))? |public |private |protected |internal |static |abstract |final |async |unsafe |default )*(?:def|class|func|fn|fun|function|type|struct|impl|trait|interface|enum|module|const|var|let|object|record|defmodule|def[a-z]*)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/
+const MODIFIERS =
+  /^(?:(?:export|pub|pub\([^)]*\)|public|private|protected|internal|static|abstract|final|async|unsafe|default) )*/
+const DECLARES = new Set(
+  "class func fn fun function type struct impl trait interface enum module const var let object record".split(" "),
+)
 
 /** Declarations at the margin. That is where most languages put them. */
 const cutElsewhere = (all: string[]): Cut[] =>
   all.flatMap((line, i) => {
-    const name = OPENS.exec(line)?.[1]
-    return name ? [{ line: i + 1, names: [name] }] : []
+    const [, word = "", name = ""] =
+      /^([a-z]+)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/.exec(line.replace(MODIFIERS, "")) ?? []
+    // Languages have many a `def`: `defp`, `defmodule`, `defmacro`.
+    return DECLARES.has(word) || word.startsWith("def") ? [{ line: i + 1, names: [name] }] : []
   })
 
 /** Where a share that starts at `at` had best end: where the code is least indented. Lines count from 0. */
@@ -181,14 +186,14 @@ export function grouped(pieces: Piece[], size: number): Piece[][] {
     into.lines += from.lines
     for (const member of from.members) groups[member] = into
   }
-  for (const { i, j } of ties.sort((a, b) => b.weight - a.weight)) join(i, j)
+  for (const { i, j } of ties.toSorted((a, b) => b.weight - a.weight)) join(i, j)
   // Small ones that found no room with their own go to the nearest that has some, or each would cost a reader.
   const apart = (a: number[], b: number[]) => Math.min(...a.map((i) => Math.min(...b.map((j) => Math.abs(i - j)))))
-  for (const small of [...new Set(groups)].sort((a, b) => a.lines - b.lines)) {
+  for (const small of [...new Set(groups)].toSorted((a, b) => a.lines - b.lines)) {
     if (!groups.includes(small)) continue
     const hosts = [...new Set(groups)].filter((one) => one !== small && one.lines + small.lines <= size)
-    const near = hosts.sort((a, b) => apart(a.members, small.members) - apart(b.members, small.members))[0]
+    const near = hosts.toSorted((a, b) => apart(a.members, small.members) - apart(b.members, small.members))[0]
     if (near) join(near.members[0]!, small.members[0]!)
   }
-  return [...new Set(groups)].map(({ members }) => members.sort((a, b) => a - b).map((i) => pieces[i]!))
+  return [...new Set(groups)].map(({ members }) => members.toSorted((a, b) => a - b).map((i) => pieces[i]!))
 }

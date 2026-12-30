@@ -316,8 +316,15 @@ const oracle: Script = function* (brief) {
 }
 
 const SCRIPTS: Partial<Record<SeatName, Script>> = {
-  ...{ hunter, confronter, clerk, oathbreaker, gatekeeper },
-  ...{ prosecutor, arbiter, smith, oracle },
+  hunter,
+  confronter,
+  clerk,
+  oathbreaker,
+  gatekeeper,
+  prosecutor,
+  arbiter,
+  smith,
+  oracle,
 }
 
 export const demoModel =

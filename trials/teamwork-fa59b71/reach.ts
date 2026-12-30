@@ -118,7 +118,8 @@ for (const { id } of KEY) {
     ...(asked ? [`the door ${door[0]}, which is unlike the others`] : []),
     ...promises.map(({ file, line, text }) => `${file}:${line} "${text.slice(0, 90)}"`),
   ]
-  console.log(`${ways.length > 0 ? "asked " : "missed"}  ${id.padEnd(30)}${ways.join(`\n${" ".repeat(38)}`)}`)
+  const below = `\n${" ".repeat(38)}`
+  console.log(`${ways.length > 0 ? "asked " : "missed"}  ${id.padEnd(30)}${ways.join(below)}`)
 }
 console.log(
   [

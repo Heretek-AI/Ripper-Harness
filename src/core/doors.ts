@@ -38,13 +38,16 @@ const PLAINLY = new Set(["execute", "handler", "handle"])
 const NAMES = ["name", "id", "command", "path", "url", "route", "tool", "event", "method"]
 /** Calls that take a name and a function and hang a door. */
 const HANGS =
-  /^(on|once|hook|handle|handler|handleFunc|command|tool|prompt|resource|register|subscribe|action|method|procedure|mutation|query|endpoint|job|task|cron|define|add)$|(hook|command|route|tool|handler|endpoint|renderer|provider)s?$/i
+  /^(on|once|handle|handleFunc|prompt|resource|register|subscribe|action|method|procedure|mutation|query|job|task|cron|define|add)$/i
+const HANGS_ONE = /(hook|command|route|tool|handler|endpoint|renderer|provider)s?$/i
 /** The same words read a map and serve a page, so these want a path. */
 const SERVES = /^(get|post|put|patch|delete|head|options|all|use|route)$/i
 const ROUTE = /^([A-Z]+ )?[/*]/
 /** The life of a stream, a process or a page is nobody's door. */
 const PLUMBING =
-  /^(abort|error|\w*error|close\w*|data|end|finish|exit|drain|readable|connect|disconnect|timeout|open|load|uncaughtException|unhandledRejection|SIG[A-Z]+|beforeExit)$/
+  /^(abort|data|end|finish|exit|drain|readable|connect|disconnect|timeout|open|load|uncaughtException|unhandledRejection|beforeExit)$/
+const PLUMBING_TOO = /^(\w*error|close\w*|SIG[A-Z]+)$/
+const isPlumbing = (event: string) => PLUMBING.test(event) || PLUMBING_TOO.test(event)
 
 /** Fewer than this many alike, and there is nothing to be the odd one out of. */
 const FAMILY = 5
@@ -70,7 +73,7 @@ export function compared(doors: Door[]): Door[] {
     const lacks = [...share]
       .filter(([habit, having]) => having.length / peers.length >= RULE && !door.habits.includes(habit))
       .map(([habit, having]) => ({ habit, peers: having.length, of: peers.length }))
-      .sort((a, b) => b.peers - a.peers)
+      .toSorted((a, b) => b.peers - a.peers)
     return { ...door, lacks }
   })
 }
@@ -92,7 +95,7 @@ function hungInScript(path: string, text: string): Door[] {
     if (seen.has(node)) return undefined
     seen.add(node)
     if (isFunction(node)) return node
-    if (!/CallExpression$/.test(node.type)) return functions.get(nameOf(node) ?? "")
+    if (!node.type.endsWith("CallExpression")) return functions.get(nameOf(node) ?? "")
     const callee = field(node, "callee")
     if (isNode(callee) && callee.type === "MemberExpression" && nameOf(field(callee, "property")) === "bind") {
       const bound = behind(field(callee, "object"), seen)
@@ -115,30 +118,35 @@ function hungInScript(path: string, text: string): Door[] {
       lacks: [],
     })
   const heard = new Set<Node>()
+  /** Doors that an object among the arguments describes: `editor.add({ name, execute })`. */
+  const hangDescribed = (node: Node, { callee, args }: Call): boolean => {
+    const objects = args.map(bare).filter((arg) => arg.type === "ObjectExpression")
+    for (const object of objects) {
+      const door = described(object, behind)
+      if (!door) continue
+      heard.add(object)
+      hang(door.name, `${callee}({ ${door.handler} })`, node, door.habits)
+    }
+    return objects.some((object) => heard.has(object))
+  }
+  /** A door that is a name and a function: `app.get("/x", guard, handler)`. */
+  const hangNamed = (node: Node, { callee, args }: Call): void => {
+    const [first, ...rest] = args
+    const name = first && bare(first).type === "StringLiteral" ? nameOf(first)! : undefined
+    const handler = rest.findLast(
+      (arg) => behind(arg) || (arg === rest.at(-1) && /^(Identifier|MemberExpression)$/.test(bare(arg).type)),
+    )
+    if (!name || !handler || !hangs(callee, name)) return
+    const guards = rest.filter((arg) => arg !== handler).flatMap((arg) => nameOf(arg) ?? callOf(arg).callee)
+    hang(name, callee, node, [
+      ...guards.filter(Boolean).map((g) => `goes through \`${g}\``),
+      ...habitsOf(behind(handler), "its handler"),
+    ])
+  }
   walk(program, (node) => {
     if (/^(Optional)?CallExpression$/.test(node.type)) {
-      const { callee, args } = callOf(node)
-      const objects = args.map(bare).filter((arg) => arg.type === "ObjectExpression")
-      let describedDoor = false
-      for (const object of objects) {
-        const door = described(object, behind)
-        if (!door) continue
-        describedDoor = true
-        heard.add(object)
-        hang(door.name, `${callee}({ ${door.handler} })`, node, door.habits)
-      }
-      const [first, ...rest] = args
-      const name = first && bare(first).type === "StringLiteral" ? nameOf(first)! : undefined
-      const handler = rest.findLast(
-        (arg) => behind(arg) || (arg === rest.at(-1) && /^(Identifier|MemberExpression)$/.test(bare(arg).type)),
-      )
-      if (name && handler && !describedDoor && hangs(callee, name)) {
-        const guards = rest.filter((arg) => arg !== handler).flatMap((arg) => nameOf(arg) ?? callOf(arg).callee)
-        hang(name, callee, node, [
-          ...guards.filter(Boolean).map((g) => `goes through \`${g}\``),
-          ...habitsOf(behind(handler), "its handler"),
-        ])
-      }
+      const call = callOf(node)
+      if (!hangDescribed(node, call)) hangNamed(node, call)
     }
     if (node.type === "ObjectExpression" && !heard.has(node)) {
       const door = described(node, behind)
@@ -151,11 +159,16 @@ function hungInScript(path: string, text: string): Door[] {
 
 function hangs(callee: string, name: string): boolean {
   const verb = callee.split(".").at(-1)!
-  return SERVES.test(verb) ? ROUTE.test(name) : HANGS.test(verb) && !PLUMBING.test(name)
+  return SERVES.test(verb) ? ROUTE.test(name) : (HANGS.test(verb) || HANGS_ONE.test(verb)) && !isPlumbing(name)
+}
+
+interface Call {
+  callee: string
+  args: Node[]
 }
 
 /** Who is called and with what. `thing.call(self, ...)` calls the thing. */
-function callOf(node: Node): { callee: string; args: Node[] } {
+function callOf(node: Node): Call {
   const args = nodesIn(field(node, "arguments"))
   const target = field(node, "callee")
   if (!isNode(target)) return { callee: "", args }
@@ -196,7 +209,7 @@ function described(
   }
 }
 
-const NTH = ["first", "second", "third", "fourth"]
+const nth = (i: number) => ["first", "second", "third", "fourth"][i] ?? `${i + 1}th`
 
 /** Which arguments a handler really looks at, and what it calls. */
 function habitsOf(handler: Node | undefined, called: string): string[] {
@@ -214,13 +227,13 @@ function habitsOf(handler: Node | undefined, called: string): string[] {
     let used = false
     walk(parameter, (node) => {
       used ||= node.type === "Identifier" && words.has(String(field(node, "name")))
-      return !/^TS/.test(node.type)
+      return !node.type.startsWith("TS")
     })
     return used
   }
   return [
     ...nodesIn(field(handler, "params")).flatMap((p, i) =>
-      looksAt(p) ? [`uses the ${NTH[i] ?? `${i + 1}th`} argument of ${called}`] : [],
+      looksAt(p) ? [`uses the ${nth(i)} argument of ${called}`] : [],
     ),
     ...[...calls].filter((name) => name.length > 2).map((name) => `calls \`${name}\``),
   ]
@@ -231,46 +244,73 @@ const VERBS =
 
 /** Go, Python and the rest, by the shape of the lines: `mux.HandleFunc("/x", h)`, `@app.route("/x")`, `Use: "x"`. */
 function hungElsewhere(path: string, text: string): Door[] {
+  const marked = hungByMark(path, text)
+  // `@app.route("/x", methods=["POST"])` has the shape of a call as well, and then the marks beside it would be lost.
+  const called = hungByCall(path, text).filter((door) => !marked.some((other) => overlap(door, other)))
+  return [...marked, ...called]
+}
+
+const overlap = (a: Door, b: Door) => a.lines[0] <= b.lines[1] && b.lines[0] <= a.lines[1]
+
+function hungByCall(path: string, text: string): Door[] {
   const { zones } = lex(text, familyOf(path)!)
   const doors: Door[] = []
-  const lines = text.split("\n")
-  const hang = (name: string, kind: string, at: number, last: number, habits: string[]) =>
-    doors.push({ name, family: kind, path, lines: [lineAt(text, at), last], habits, lacks: [] })
-  for (const m of text.matchAll(/([\w.]+)\.(\w+)\(\s*(["'`])([^"'`\n]{1,120})\3\s*,([^\n]*)/g)) {
-    const served = SERVES.test(m[2]!) && ROUTE.test(m[4]!)
-    if (zones[m.index] !== CODE || !(served || VERBS.test(m[2]!)) || PLUMBING.test(m[4]!)) continue
-    const wrapped = [...m[5]!.matchAll(/([\w.]+)\(/g)].map((w) => `goes through \`${w[1]!.split(".").at(-1)}\``)
-    hang(m[4]!, `${m[1]!.split(".").at(-1)}.${m[2]}`, m.index, lineAt(text, m.index), wrapped)
-  }
-  // Decorators and annotations stand on top of what they hang.
-  for (const [i, line] of lines.entries()) {
-    const m =
-      /^\s*[@#]\[?(?:[\w.]+\.)?(route|get|post|put|delete|patch|command|tool|prompt|resource|task|websocket|\w+Mapping)\b\(?\s*(?:["']([^"']*)["'])?/.exec(
-        line,
-      )
-    if (!m) continue
-    let from = i
-    while (from > 0 && /^\s*[@#]\[?\w/.test(lines[from - 1]!)) from--
-    let to = i
-    while (to + 1 < lines.length && /^\s*([@#]\[?\w|\)|$)/.test(lines[to]!)) to++
-    const signature = lines
-      .slice(to, to + 6)
-      .join("\n")
-      .split(/[{:]\s*\n/)[0]!
-    const name = m[2] ?? /\b(?:def|func|fn|fun)\s+(\w+)|(\w+)\s*\(/.exec(signature)?.slice(1).find(Boolean) ?? "?"
-    if (doors.some((d) => d.lines[1] >= from + 1 && d.lines[0] <= to + 1)) continue
-    const beside = lines
-      .slice(from, to)
-      .flatMap((l, n) => (from + n === i ? [] : (/[@#]\[?([\w.]+)/.exec(l)?.[1] ?? [])))
-    const takes = [...signature.matchAll(/(\w+)\s*:\s*[^,)]*(?:Depends|Header|State|Extension|Principal|User)/g)]
-    doors.push({
-      name,
-      family: `@${m[1]}`,
-      path,
-      lines: [from + 1, to + 1],
-      habits: [...beside.map((b) => `carries \`@${b}\``), ...takes.map((t) => `takes \`${t[1]}\``)],
-      lacks: [],
-    })
+  for (const m of text.matchAll(/\b(\w+)\.(\w+)\(\s*(["'`])([^"'`\n]{1,120})\3\s*,([^\n]*)/g)) {
+    const [, object = "", verb = "", , name = "", rest = ""] = m
+    const served = SERVES.test(verb) && ROUTE.test(name)
+    if (zones[m.index] !== CODE || !(served || VERBS.test(verb)) || isPlumbing(name)) continue
+    const line = lineAt(text, m.index)
+    const habits = [...rest.matchAll(/\b(\w+)\(/g)].map((wrap) => `goes through \`${wrap[1]}\``)
+    doors.push({ name, family: `${object}.${verb}`, path, lines: [line, line], habits, lacks: [] })
   }
   return doors
+}
+
+/** What the mark on a line is called: `route` in `@app.route("/x")`. */
+const markOn = (line: string) => /^\s*[@#]\[?([\w.]+)/.exec(line)?.[1]
+const MARKS = /^(route|get|post|put|delete|patch|command|tool|prompt|resource|task|websocket|\w+Mapping)$/
+/** Types that say who is asking or on whose behalf. */
+const IDENTITY = /Depends|Header|State|Extension|Principal|User/
+
+/** Decorators and annotations stand on top of what they hang. */
+function hungByMark(path: string, text: string): Door[] {
+  const doors: Door[] = []
+  const lines = text.split("\n")
+  for (const [i, line] of lines.entries()) {
+    const kind = markOn(line)?.split(".").at(-1)
+    if (!kind || !MARKS.test(kind)) continue
+    let from = i
+    while (from > 0 && markOn(lines[from - 1]!)) from--
+    let to = i
+    while (to + 1 < lines.length && (markOn(lines[to]!) || /^\s*(\)|$)/.test(lines[to]!))) to++
+    const signature = signatureAt(lines, to)
+    const door: Door = {
+      name:
+        /^\s*[@#]\[?[\w.]+\(?\s*["']([^"']*)["']/.exec(line)?.[1] ??
+        /\b(?:def|func|fn|fun)\s+(\w+)|\b(\w+)\s*\(/.exec(signature)?.slice(1).find(Boolean) ??
+        "?",
+      family: `@${kind}`,
+      path,
+      lines: [from + 1, to + 1],
+      habits: [
+        ...lines
+          .slice(from, to)
+          .flatMap((mark, n) => (from + n === i ? [] : (markOn(mark) ?? [])))
+          .map((mark) => `carries \`@${mark}\``),
+        ...[...signature.matchAll(/\b(\w+)\s*:([^,)]*)/g)]
+          .filter(([, , type]) => IDENTITY.test(type!))
+          .map(([, name]) => `takes \`${name}\``),
+      ],
+      lacks: [],
+    }
+    if (!doors.some((other) => overlap(door, other))) doors.push(door)
+  }
+  return doors
+}
+
+/** What is declared from this line on, up to where its body starts. */
+function signatureAt(lines: string[], at: number): string {
+  const head = lines.slice(at, at + 6)
+  const opens = head.slice(0, -1).findIndex((line) => /[{:]$/.test(line.trimEnd()))
+  return (opens === -1 ? head : head.slice(0, opens + 1)).join("\n").replace(/[{:]\s*$/, "")
 }

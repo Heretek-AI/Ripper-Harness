@@ -172,20 +172,28 @@ export function reckon({ findings, salt, lots, promises, doors, absent, lies }: 
   const caught = salt.filter((s) => s.caught).length
   const grades = gradesOf(salt)
   const base = {
-    ...{ proven, disputed, planted: salt.length, caught, grades, lotsRead: lots.read, lotsTotal: lots.total },
-    ...{ promises, doors, aside, lies },
+    proven,
+    disputed,
+    planted: salt.length,
+    caught,
+    grades,
+    lotsRead: lots.read,
+    lotsTotal: lots.total,
+    promises,
+    doors,
+    aside,
+    lies,
   }
 
-  const byKind = grades.map((g) => `${g.caught} of ${g.planted} ${PLANTED[g.kind]}`).join(", ")
-  const share = `The readers found ${caught} of ${salt.length} planted defects${byKind && ` (${byKind})`}, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
+  const perKind = grades.map((g) => `${g.caught} of ${g.planted} ${PLANTED[g.kind]}`).join(", ")
+  const byKind = perKind && ` (${perKind})`
+  const share = `The readers found ${caught} of ${salt.length} planted defects${byKind}, and ${lots.read} of ${lots.total} lots were read by someone who found at least one.`
   const lists = [listed(promises, "promise"), listed(doors, "door")].filter(Boolean).join(" ")
   const deliberate =
     disputed > 0 ? `${disputed} more behaved as charged, but the arbiter calls it deliberate. You decide.` : ""
   const open = untried > 0 ? `${count(untried, "accusation")} never went to trial.` : ""
-  const spared =
-    aside > 0
-      ? `${count(aside, "accusation")} ${aside === 1 ? "was" : "were"} set aside where enough was shown already.`
-      : ""
+  const were = aside === 1 ? "was" : "were"
+  const spared = aside > 0 ? `${count(aside, "accusation")} ${were} set aside where enough was shown already.` : ""
   const missing =
     absent.length > 0 ? `This run had no ${absent.join(" and no ")}, so nobody looked for what they look for.` : ""
   const words = (...parts: string[]) => parts.filter(Boolean).join(" ")
