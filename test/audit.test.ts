@@ -349,3 +349,30 @@ test("a proof that looks at a clock is asked again when nothing else runs", asyn
   // The repeat was shown without a clock, so it stands now that the first one is gone.
   expect(of("proven")).toEqual([nine.title, SOUTH.title])
 })
+
+test("stopping an audit with --json still prints the report it wrote", async () => {
+  const proc = Bun.spawn(["bun", join(import.meta.dir, "../src/cli.ts"), "demo", "--json"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const reader = proc.stderr.getReader()
+  const decoder = new TextDecoder()
+  let err = ""
+  let sent = false
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    err += decoder.decode(value, { stream: true })
+    if (!sent && err.includes("++ prove ++")) {
+      sent = true
+      proc.kill("SIGTERM")
+    }
+  }
+  const [exit, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+  expect(sent).toBe(true)
+  expect(exit).toBe(2)
+  expect(err).toContain("Stopped before the end")
+  const report = JSON.parse(out)
+  expect(Array.isArray(report.findings)).toBe(true)
+  expect(report.reckoning).toBeDefined()
+})

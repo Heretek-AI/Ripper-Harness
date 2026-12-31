@@ -55,16 +55,25 @@ The promise breakers are the steady ones. The readers swing between 2 and 8.
 How far to trust it:
 
 - The reviewers were built with these 16 defects in mind, so none of this says how Ripper does on other code.
-- Run 1 was stopped by a time limit before its gatekeepers were through. Its proofs were made afterwards with [`prove-part.ts`](prove-part.ts), by Ripper's own rules, for the 6 of 19 parts that hold a charge matching a known defect. That is enough for this count and nothing else.
+- Run 1 was stopped by a time limit before its gatekeepers were through. Its proofs were made afterwards by Ripper's own rules for the 6 of 19 parts that hold a charge matching a known defect. That is enough for this count and nothing else.
 - All 259 defects that runs 2 and 3 call proven or disputed were asked again on a quiet machine. One no longer holds: it measured time, and three audits at once had made the machine slow.
 - [`score.ts`](../teamwork-fa59b71/score.ts) gave run 2 14 of 16 before that was noticed, because any cure at all seems to mend a defect that is not there. It now asks every repro again first, and says 6. It still counts cures that refuse a check for a reason of their own, so the blind match is the number to use.
 - Findings that are not in the key were not checked for truth or weight.
 
-## The retest that was stopped
+## Retest of pull request 5, 2026-12-31
 
-On 2026-12-31 the owner of the budget chose to test a repair first: [pull request 5](https://github.com/Heretek-AI/Ripper-Harness/pull/5) (`8c0816c`) tries one charge from every place before a second one from any. The three recorded audits are to be asked again with it, and the rule stays as written below. The reading is replayed, so this measures the order of the proofs and not new luck in reading.
+On 2026-12-31 the owner of the budget chose to test a repair first: [pull request 5](https://github.com/Heretek-AI/Ripper-Harness/pull/5) (`8c0816c`) tries one charge from every place before a second one from any. The three recorded audits were run again with it (`REPLAY`), so the reading was replayed and this measures the new order of the proofs.
 
-It was stopped after 33 minutes and $3.97, with 111 of 527 and 103 of 546 charges tried in the first two audits. Nothing has been matched, so there is no result. [issue 6](https://github.com/Heretek-AI/Ripper-Harness/issues/6) says how to go on from the recordings.
+| Run | Charges | Proven | Dismissed | Untried (`$6` cap) | Known, of 16 | Quiet 3x check | Live spend |
+|---|---|---|---|---|---|---|---|
+| `again-1` | 478 | 280 | 50 | 148 | 9 (9) | 280/280 held | $4.33 |
+| `again-2` | 439 | 301 | 77 | 57 | 9 (9) | 301/301 held | $4.38 |
+| `again-3` | 459 | 281 | 53 | 125 | 8 (8) | 281/281 held | $4.47 |
+| **Together** | 1,376 | 862 | 180 | 330 | **11** (11) | 862/862 held | **$13.19** |
+
+**The rule is met: 11 of 16 proven over three runs** (10 whole, plus `another-model` in part; zero defect-level disagreement between the two blind judges). All 862 proven repros held three times on a quiet machine. Because Ripper's `$6` cap counts replayed tokens as well, all three audits stopped near the end of `prove` before arbitration ran.
+
+Which ones, proven, over the three runs: `gate-by-anyone`, `gate-without-a-run`, `approval-by-an-agent`, `approval-of-something-else`, `sessions-scanned-once`, `workers-that-hire`, `shared-scratch`, `busy-taken-for-idle`, `shell-without-limits`, `owned-link-leads-out`, and `another-model` in part.
 
 ## Run one
 
@@ -83,7 +92,7 @@ trials/batch/ripper.sh <ripper checkout> <repo> <out> opencode-go/muse-ember-1.1
 
 The numbers are the limit in dollars and a free port. In place of `""` goes a file with more settings, for example `{"forewarn": false}`, or `{"seats": {"arbiter": "router/opencode-go/deepseek-v4.1-flash"}}` for a mix of models.
 
-An audit takes thousands of requests. If you stop one, Ripper leaves its report in `<out>/repo/.ripper/runs`, and `<out>/report.json` stays empty. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again, as long as model, effort and tools are the same. Recordings from before 2026-12-31 do not say what theirs were. Set `REPLAY_OLD=1` for those, after looking it up: all of the first batch used Muse Ember 1.1 at `max`.
+An audit takes thousands of requests. If you stop one, Ripper still writes its partial report to `<out>/repo/.ripper/runs` and prints it to `<out>/report.json` with exit code 2. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again, as long as model, effort and tools are the same. Recordings from before 2026-12-31 do not say what theirs were. Set `REPLAY_OLD=1` for those, after looking it up: all of the first batch used Muse Ember 1.1 at `max`.
 
 For the prompt of issue 1280, put the text of [the issue](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1280) in front of [`p1280.md`](p1280.md). Two of these at a time are enough for four cores.
 
@@ -103,7 +112,7 @@ The rule: the reviewers have to find at least 10 of the 16 over three runs, or t
 
 Three other numbers are reported next to it, and none of them can replace it: what the reviewers charged whether or not it was proven, what one matching model alone sees, and what could be proven of the charges that Ripper set aside untried.
 
-That last number flatters Ripper. [`prove-part.ts`](prove-part.ts) then tries only the charges that match a known defect, which nobody could pick out in code whose defects are unknown.
+That last number flatters Ripper, because trying only the charges that match a known defect is something nobody could do on code whose defects are unknown.
 
 ## Hidden bugs from later fixes
 
