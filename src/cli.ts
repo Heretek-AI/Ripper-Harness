@@ -92,12 +92,12 @@ async function main(argv: string[]): Promise<number> {
       if (stop.signal.aborted) return undefined
       throw error
     })
+    if (outcome && flags.json) console.log(JSON.stringify(outcome.data, null, 2))
     if (!outcome || stop.signal.aborted) {
       console.error("Stopped before the end, so there is no verdict.")
       return 2
     }
-    if (flags.json) console.log(JSON.stringify(outcome.data, null, 2))
-    else console.log(tame(outcome.words))
+    if (!flags.json) console.log(tame(outcome.words))
     return outcome.exit
   } finally {
     if (demo) await rm(root, { recursive: true, force: true })

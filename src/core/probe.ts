@@ -40,6 +40,13 @@ export async function steady(first: Echo, ask: () => Promise<boolean>): Promise<
   return true
 }
 
+const CLOCKS =
+  /\b(?:Date\.now|performance\.now|hrtime|nanoseconds|console\.time|perf_counter|monotonic|time\.time|time\.Now|Instant::now)\b|new Date\(\)|\btimeout\s+\d/
+
+/** Whether a probe looks at a clock. Its answer can then depend on what else the machine is doing. */
+export const timed = ({ command, files }: Probe): boolean =>
+  [command, ...files.map((f) => f.content)].some((text) => CLOCKS.test(text))
+
 /** Why a probe may not run, or undefined. */
 export function strayFile(probe: Probe): string | undefined {
   const stray = probe.files.find((f) => !f.path.startsWith(PROBE_DIR) || f.path.includes(".."))

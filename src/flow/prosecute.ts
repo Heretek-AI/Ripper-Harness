@@ -5,14 +5,13 @@
 // That seat may be wrong as well: only `prove` in core/proof.ts decides.
 import { join } from "node:path"
 import { Bench, inBatches } from "../core/bench.ts"
-import { cutLots } from "../core/lots.ts"
-import { fire, saidOnly, shown } from "../core/probe.ts"
-import { applyCure, prove, type Raise, type Verdict } from "../core/proof.ts"
+import { fire, saidOnly, shown, timed } from "../core/probe.ts"
+import { type Accusation, applyCure, prove, type Raise, stillHolds, type Verdict } from "../core/proof.ts"
 import { PRODUCT, pathsOf, type Tree } from "../core/tree.ts"
-import { inTurn } from "../core/turns.ts"
 import { PROSECUTOR } from "../seats/prompts.ts"
 import { runSeat, type SeatTool, text } from "../seats/run.ts"
 import { look, prove as proveTool, run, search } from "../seats/tools.ts"
+import { inOrder, placesOf } from "./calendar.ts"
 import { blindBench, ground, type RunContext } from "./context.ts"
 import type { Finding } from "./events.ts"
 
@@ -22,54 +21,100 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
   if (findings.length === 0) return
   const paths = tree.files.map((f) => f.path)
   const raise: Raise = (rewrite) => Bench.raise({ ...ground(ctx), paths, ...(rewrite && { rewrite }) })
-  const themeOf = await themesOf(tree, findings, settings.lot)
-  const byTheme = [...Map.groupBy(findings, themeOf).values()]
-  // Every theme gets its turn, and inside a theme every kind of seat. Otherwise the loudest corner uses up the budget.
-  const queue = inTurn(byTheme.map((own) => inTurn([...Map.groupBy(own, (f) => f.role).values()])))
+  const places = placesOf(findings)
+  const placeOf = new Map(places.flatMap((place) => place.map((finding) => [finding, place] as const)))
   /** One at a time, or two that say the same could each be taken for the copy of the other. */
   let comparing: Promise<void> = Promise.resolve()
   let done = 0
-  const hold = async (finding: Finding): Promise<void> => {
-    if (ctx.signal.aborted || ctx.budget.gone) return
-    const theme = themeOf(finding)
-    const standing = findings.filter((f) => f.state === "proven" && themeOf(f) === theme).length
-    if (standing >= settings.theme) {
+  /** False when the charge should wait until all others had their turn. */
+  const hold = async (finding: Finding, last: boolean): Promise<boolean> => {
+    if (ctx.signal.aborted || ctx.budget.gone) return true
+    const standing = placeOf.get(finding)!.filter((f) => f.state === "proven")
+    if (standing.length >= settings.place) {
       finding.aside = true
-      finding.reason = `Set aside: ${standing} defects are already shown around it.`
-      return
+      finding.reason = `Set aside: ${standing.length} defects are already shown in the same lines.`
+      return true
     }
+    const known = provenIn(findings, finding)
+    const same = known.find((earlier) => sameCure(earlier, finding))
+    if (same) {
+      fold(finding, same)
+      return true
+    }
+    // Most of these turn out to be repeats, but not all, so they are tried last and not thrown out.
+    if (
+      !last &&
+      (await firstOf(standing, settings.parallel, (one) => unlessStopped(ctx, () => cures(finding, one, raise))))
+    )
+      return false
     finding.state = "on-trial"
     emit({ type: "finding", finding })
-    const known = provenIn(findings, finding)
-    // Only the same cure settles it without a trial. This cure passing an earlier repro would not: it may mend more.
-    const same = known.find((earlier) => sameCure(earlier, finding))
-    if (same) return fold(finding, same)
-    if (!(await tryOne(ctx, tree, finding, known[0], raise))) return
-    // With a repro of its own, it can be asked whether an earlier cure already mends it.
+    if (!(await tryOne(ctx, tree, finding, known[0], raise))) return true
     comparing = comparing.then(async () => {
-      const twin = await firstOf(provenIn(findings, finding), settings.parallel, (one) => cures(one, finding, raise))
+      const near = provenIn(findings, finding).filter((one) => apart(one, finding) <= NEAR)
+      const twin = await firstOf(near, settings.parallel, (one) =>
+        unlessStopped(ctx, async () => (await cures(one, finding, raise)) && (await cures(finding, one, raise))),
+      )
       if (twin) fold(finding, twin)
       else finding.state = "proven"
     })
     await comparing
+    return true
   }
-  await inBatches(queue, settings.parallel, async (finding) => {
-    await hold(finding)
-    emit({ type: "finding", finding })
-    emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
-  })
+  const waiting: Finding[] = []
+  const take = (queue: Finding[], last: boolean) =>
+    inBatches(queue, settings.parallel, async (finding) => {
+      if (!(await hold(finding, last))) {
+        waiting.push(finding)
+        return
+      }
+      emit({ type: "finding", finding })
+      emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
+    })
+  await take(await inOrder(tree, places, settings.lot), false)
+  await take(waiting, true)
+  await askAgain(ctx, findings, raise)
 }
 
-/** What a theme holds, in lots. */
-const THEME_LOTS = 3
-
-/** Tells which part of the project a finding is about: files that belong together, or what belongs together in a long one. */
-async function themesOf(tree: Tree, findings: Finding[], lot: number): Promise<(finding: Finding) => string> {
-  const themes = await cutLots(tree, [...new Set(findings.map((f) => f.accusation.file))], lot * THEME_LOTS)
-  return ({ accusation: { file, lines } }) =>
-    themes.find(({ files }) => files.some((f) => f.path === file && lines[0] >= f.from && lines[0] < f.from + f.lines))
-      ?.id ?? file
+/** A proof stands without what comes after it, so being told to stop costs only that. */
+async function unlessStopped(ctx: RunContext, ask: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await ask()
+  } catch (error) {
+    if (ctx.signal.aborted) return false
+    throw error
+  }
 }
+
+/**
+ * Asks the proofs that look at a clock once more, one at a time. They were made while many commands ran at once, and
+ * then everything takes long.
+ */
+async function askAgain(ctx: RunContext, findings: Finding[], raise: Raise): Promise<void> {
+  const asked = findings.filter((f) => f.state === "proven" && timed(f.accusation.repro!))
+  for (const finding of asked) {
+    if (await unlessStopped(ctx, () => stillHolds(finding.accusation as Accusation, raise))) continue
+    if (ctx.signal.aborted) return
+    finding.state = "dismissed"
+    finding.ruling = "flaky"
+    finding.reason = "It measures time, and gave another answer when nothing else was running."
+    ctx.emit({ type: "finding", finding })
+    // Whatever was taken for a copy of it has to stand on its own now.
+    for (const copy of findings.filter((f) => f.sameAs === finding.id)) {
+      copy.sameAs = undefined
+      copy.reason = undefined
+      copy.state = copy.accusation.repro ? "proven" : "accused"
+      if (copy.accusation.repro && timed(copy.accusation.repro)) asked.push(copy)
+      ctx.emit({ type: "finding", finding: copy })
+    }
+  }
+}
+
+/** Defects further apart than this many lines are never taken for one. */
+const NEAR = 40
+
+const apart = ({ accusation: { lines: a } }: Finding, { accusation: { lines: b } }: Finding): number =>
+  Math.max(0, a[0] - b[1], b[0] - a[1])
 
 /** Proven findings in the same file, the closest first. */
 const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding): Finding[] =>
@@ -80,7 +125,10 @@ const provenIn = (findings: Finding[], { accusation: { file, lines } }: Finding)
 const sameCure = ({ accusation: { cure: a } }: Finding, { accusation: { cure: b } }: Finding): boolean =>
   a.start === b.start && a.end === b.end && a.text.trimEnd() === b.text.trimEnd()
 
-/** Whether the cure of one also satisfies the repro of the other. Then they are one defect, reported twice. */
+/**
+ * Whether the cure of one also satisfies the repro of the other. When that holds both ways they are one defect,
+ * reported twice. One way is not enough: a cure that refuses everybody mends whatever was behind that door.
+ */
 async function cures({ accusation: { file, cure } }: Finding, { accusation }: Finding, raise: Raise): Promise<boolean> {
   const repro = accusation.repro!
   const echo = await fire(repro, () => raise((path, body) => (path === file ? applyCure(body, cure) : body)))
@@ -90,7 +138,7 @@ async function cures({ accusation: { file, cure } }: Finding, { accusation }: Fi
 function fold(finding: Finding, into: Finding): void {
   finding.state = "dismissed"
   finding.sameAs = into.id
-  finding.reason = `Same defect as ${into.id}: curing one cures the other.`
+  finding.reason = `Same defect as ${into.id}: curing either cures the other.`
 }
 
 /** The first that holds, asking several at once. Every question runs a repro, and there can be thousands. */

@@ -68,8 +68,8 @@ export interface Settings {
   promises: number
   /** Doors that are tried in one audit, the odd ones out first. */
   doors: number
-  /** Defects shown in one part of the project before the other charges there are set aside. */
-  theme: number
+  /** Defects shown in the same lines before the other charges there are set aside. */
+  place: number
   /** Lines of code one auditor is asked to read. Smaller suits smaller models. */
   lot: number
   calm: boolean
@@ -96,7 +96,7 @@ const DEFAULTS: Settings = {
   orders: 400,
   promises: 120,
   doors: 60,
-  theme: 8,
+  place: 4,
   lot: 900,
   calm: false,
   providers: BUILT_IN,
@@ -126,7 +126,7 @@ export async function loadSettings(root: string): Promise<Settings> {
     ["orders", 0],
     ["promises", 0],
     ["doors", 0],
-    ["theme", 1],
+    ["place", 1],
   ] as const)
     if (!Number.isInteger(settings[name]) || settings[name] < least)
       throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)

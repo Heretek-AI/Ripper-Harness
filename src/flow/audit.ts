@@ -58,7 +58,7 @@ const RECORDED = [
   "orders",
   "promises",
   "doors",
-  "theme",
+  "place",
   "lot",
 ] as const
 

@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { Settings } from "../src/config.ts"
 import { veil } from "../src/core/veil.ts"
-import { KNOWN, RELIQUARY } from "../src/demo/reliquary.ts"
+import { KNOWN, type KnownDefect, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, planted, showing } from "../src/demo/script.ts"
 import { audit } from "../src/flow/audit.ts"
+import type { Finding } from "../src/flow/events.ts"
 import type { Script } from "../src/model/scripted.ts"
 import { type Model, ModelError } from "../src/model/types.ts"
-import { stand } from "./reliquary.ts"
+import { type Stand, stand } from "./reliquary.ts"
 
 test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
   await using s = await stand()
@@ -242,34 +246,133 @@ test("one defect charged twice is proven once", async () => {
   expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
   expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
   expect(new Set(findings.map((f) => f.id)).size).toBe(findings.length)
-  // A charge whose cure also mends its neighbour may hold a second defect, so it gets a trial of its own.
-  const range = (title: string, cure: string, input: number, word: string) => {
-    const [bug, fixed] = [`${word}=let in`, `${word}=refused`]
-    const check = `import { allowed } from "../src/range.ts"\nconsole.log(allowed(${input}) ? "${bug}" : "${fixed}")\n`
-    return { ...KNOWN[1]!, title, file: "src/range.ts", line: "  return n <= 10", cure, check, bug, fixed }
-  }
-  const upper = range("Ten is let in", "  return n < 10", 10, "TEN")
-  const both = range("Negatives are let in", "  return n >= 0 && n < 10", -1, "MINUS")
-  await using r = await stand({
+  // A charge that nobody tried to show is not an acquittal.
+  await using t = await stand({ hunter: twice, prosecutor: function* () {} })
+  expect((await audit(t, { scope: ["src/vault.ts"] })).reckoning.verdict).toBe("blind")
+})
+
+/** Two gates, twenty lines apart, and a road that is either busy or not. */
+const GATES = [
+  "export const north = (n: number) => n <= 10",
+  ...Array.from({ length: 20 }, (_, i) => `export const stone${i} = ${i}`),
+  "export const south = (n: number) => n <= 10",
+  "",
+].join("\n")
+
+type Gate = Pick<KnownDefect, "title" | "line" | "cure" | "bug" | "fixed"> & { asks: string }
+
+const gate = (name: "north" | "south", title: string, cure: string, asks: string, word: string): Gate => ({
+  title,
+  line: `export const ${name} = (n: number) => n <= 10`,
+  cure: `export const ${name} = (n: number) => ${cure}`,
+  asks,
+  bug: `${word}=let in`,
+  fixed: `${word}=refused`,
+})
+
+/** Runs an audit in which one reader brings these charges, and every one of them can be shown. */
+async function tryGates(gates: Gate[], settings: Partial<Settings>, prepare?: (s: Stand) => void) {
+  let readers = 0
+  const s = await stand({
     hunter: function* () {
-      // The demo's own charge() looks a line up in the demo project, and this file is not part of it.
-      const calls = [upper, both].map((known) => {
-        const { name, input } = charge(known)
-        return { name, input: { ...input, lines: [2, 2], cure: { start: 2, end: 2, text: known.cure } } }
+      if (readers++ > 0) return
+      const calls = gates.map(({ title, line, cure }) => {
+        const at = GATES.split("\n").indexOf(line) + 1
+        const cited = { title, file: "src/gates.ts", lines: [at, at], excerpt: line, why: title }
+        return { name: "accuse", input: { ...cited, cure: { start: at, end: at, text: cure } } }
       })
       yield { calls }
     },
     prosecutor: function* (brief) {
-      yield { calls: [showing(brief.includes(both.title) ? both : upper)] }
+      const { asks, bug, fixed } = gates.find(({ title }) => brief.includes(`The charge: ${title}\n`))!
+      const check = `import { north, south } from "../src/gates.ts"\nconsole.log(${asks} ? "${bug}" : "${fixed}")\n`
+      yield { calls: [showing({ check, bug, fixed })] }
     },
+    arbiter: function* () {},
   })
-  await r.write("src/range.ts", "export function allowed(n: number): boolean {\n  return n <= 10\n}\n")
-  // One at a time, and nothing planted: the file has only the one line to plant in.
-  Object.assign(r.settings, { parallel: 1, salt: 0 })
-  const ranged = await audit(r, { scope: ["src/range.ts"] })
-  const standing = ranged.findings.filter((f) => f.state !== "dismissed")
-  expect(standing.map((f) => f.accusation.title).sort()).toEqual([both.title, upper.title])
-  // A charge that nobody tried to show is not an acquittal.
-  await using t = await stand({ hunter: twice, prosecutor: function* () {} })
-  expect((await audit(t, { scope: ["src/vault.ts"] })).reckoning.verdict).toBe("blind")
+  await using _ = s
+  await s.write("src/gates.ts", GATES)
+  // Nothing is planted, because then a charge could hit that instead.
+  Object.assign(s.settings, { parallel: 1, salt: 0, lot: 900, ...settings })
+  prepare?.(s)
+  const { findings } = await audit(s, { scope: ["src/gates.ts"], seats: ["hunter"] })
+  const tried = s.events.flatMap((e) =>
+    e.type === "finding" && e.finding.state === "on-trial" ? [e.finding.accusation.title] : [],
+  )
+  const of = (state: Finding["state"]) => findings.filter((f) => f.state === state).map((f) => f.accusation.title)
+  return { s, findings, tried, of }
+}
+
+const NOBODY = gate("north", "Negatives are let in", "false", "north(-1)", "MINUS")
+const TEN = gate("north", "Ten is let in", "n < 10", "north(10)", "TEN")
+const HALF = gate("north", "Halves are let in", "n >= 0 && n <= 10 && Number.isInteger(n)", "north(0.5)", "HALF")
+const SOUTH = gate("south", "Ten is let in at the south", "n < 10", "south(10)", "SOUTH")
+
+test("no lines are tried twice before all were tried once, and likely repeats come last", async () => {
+  const { tried, of, findings } = await tryGates([NOBODY, HALF, TEN, SOUTH], { place: 2 })
+  expect(tried).toEqual([NOBODY, SOUTH, TEN].map((g) => g.title))
+  // A cure that lets nobody in mends whatever else is wrong with that gate, and says nothing about it.
+  expect(of("proven").sort()).toEqual([NOBODY, TEN, SOUTH].map((g) => g.title).sort())
+  // This one also cures what was shown first, so it had to wait until there was enough.
+  expect(findings.filter((f) => f.aside).map((f) => f.accusation.title)).toEqual([HALF.title])
+})
+
+test("being told to stop during the proofs costs only what was not shown yet", async () => {
+  const stop = new AbortController()
+  const { of } = await tryGates([TEN, HALF, SOUTH], {}, (s) => {
+    s.signal = stop.signal
+    const { emit } = s
+    let trials = 0
+    s.emit = (event) => {
+      emit(event)
+      if (event.type === "seat" && event.seat.startsWith("prosecutor") && event.state === "closed" && ++trials === 2)
+        stop.abort()
+    }
+  })
+  expect(of("proven")).toEqual([TEN.title, SOUTH.title])
+  expect(of("accused")).toEqual([HALF.title])
+})
+
+test("a proof that looks at a clock is asked again when nothing else runs", async () => {
+  const slow = { ...TEN, asks: "performance.now() > 0 && north(10)" }
+  const nine = gate("north", "Only nine should be let in", "n <= 9", "north(10)", "NINE")
+  const { of, findings } = await tryGates([slow, nine, SOUTH], {}, (s) => {
+    const { emit } = s
+    s.emit = (event) => {
+      emit(event)
+      // Whatever kept the machine busy is over once the last charge was found to repeat the first.
+      if (event.type === "finding" && event.finding.sameAs)
+        writeFileSync(join(s.root, "src/gates.ts"), GATES.replace("n <= 10", "n < 10"))
+    }
+  })
+  expect(findings[0]).toMatchObject({ state: "dismissed", ruling: "flaky" })
+  // The repeat was shown without a clock, so it stands now that the first one is gone.
+  expect(of("proven")).toEqual([nine.title, SOUTH.title])
+})
+
+test("stopping an audit with --json still prints the report it wrote", async () => {
+  const proc = Bun.spawn(["bun", join(import.meta.dir, "../src/cli.ts"), "demo", "--json"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const reader = proc.stderr.getReader()
+  const decoder = new TextDecoder()
+  let err = ""
+  let sent = false
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    err += decoder.decode(value, { stream: true })
+    if (!sent && err.includes("++ prove ++")) {
+      sent = true
+      proc.kill("SIGTERM")
+    }
+  }
+  const [exit, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+  expect(sent).toBe(true)
+  expect(exit).toBe(2)
+  expect(err).toContain("Stopped before the end")
+  const report = JSON.parse(out)
+  expect(Array.isArray(report.findings)).toBe(true)
+  expect(report.reckoning).toBeDefined()
 })

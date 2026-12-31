@@ -102,7 +102,7 @@ Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper
 | `orders` | `400` | Orders from agent instructions tried in one audit, strictest first |
 | `promises` | `120` | Promises tried besides, picked by a clerk from documents and test names, gravest first |
 | `doors` | `60` | Entry points tried in one audit, odd ones out first |
-| `theme` | `8` | Proven defects in one part before remaining charges there are set aside |
+| `place` | `4` | Proven defects in the same lines before remaining charges there are set aside |
 | `test` | found by itself | Command that runs one test file, with `{file}` in it |
 | `effort` | the model's own | Reasoning effort |
 | `calm` | `false` | No motion. `--calm` and `NO_MOTION` do the same |
