@@ -23,8 +23,8 @@ const claimed = findings.filter((f) => f.accusation.repro && (f.state === "prove
 // A repro that measures time can hold on a busy machine and nowhere else, and then any cure at all seems to mend it.
 const gone = new Set<string>()
 await inBatches(claimed, 2, async ({ id, accusation: { repro } }) => {
-  for (let round = 0; round < 3; round++)
-    if (!saidOnly(await fire(repro!, () => raise()), repro!.bug, repro!.fixed)) return void gone.add(id)
+  for (let round = 0; round < 3 && !gone.has(id); round++)
+    if (!saidOnly(await fire(repro!, () => raise()), repro!.bug, repro!.fixed)) gone.add(id)
 })
 const shown = claimed.filter(({ id }) => !gone.has(id))
 const matches = new Map<string, Known[]>(shown.map((f) => [f.id, []]))
