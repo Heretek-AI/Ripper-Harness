@@ -15,14 +15,7 @@ import { intact, seal } from "../core/seal.ts"
 import { survey, type Tree } from "../core/tree.ts"
 import type { Bill, SeatMetrics } from "../seats/run.ts"
 import { arbitrate } from "./arbitrate.ts"
-import {
-  type AuditCheckpoint,
-  CheckpointStore,
-  type ErrandsSnapshot,
-  loadCheckpoint,
-  mergeBills,
-  type ShiftRecord,
-} from "./checkpoint.ts"
+import { CheckpointStore, type ErrandsSnapshot, loadCheckpoint, mergeBills, type ShiftRecord } from "./checkpoint.ts"
 import type { RunContext } from "./context.ts"
 import { Docket, gradesOf, type SaltSummary } from "./docket.ts"
 import {
@@ -87,6 +80,75 @@ const RECORDED = [
   "lot",
 ] as const
 
+function buildStageTiming(stage: Stage, ms: number, own: SeatMetrics[]): StageTiming {
+  const active = own
+    .filter((s) => s.turns > 0)
+    .map((s) => s.ms)
+    .sort((a, b) => a - b)
+  return {
+    stage,
+    ms,
+    seats: active.length,
+    exhausted: own.filter((s) => s.exhausted).length,
+    maxSeatMs: active.at(-1) ?? 0,
+    medianSeatMs: active.length === 0 ? 0 : active[Math.floor(active.length / 2)]!,
+  }
+}
+
+function markCompleted(ctx: RunContext, completed: Set<Stage>, stage: Stage): void {
+  if (!ctx.signal.aborted && !ctx.budget.gone) completed.add(stage)
+}
+
+async function runOathsStage(
+  ctx: RunContext,
+  tree: Tree,
+  scope: string[],
+  docket: Docket,
+  doneErrands: Set<string>,
+  doorSalt: Record<string, SaltSummary[]>,
+  saved: ErrandsSnapshot | undefined,
+  onSnapshot: (snap: ErrandsSnapshot) => Promise<void>,
+): Promise<Errands> {
+  ctx.emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
+  const list = saved ? restoreOathErrands(saved) : await oathErrands(ctx, tree, scope)
+  await onSnapshot(snapshotErrands(list))
+  await carryOut(ctx, tree, list.errands, docket, {
+    done: doneErrands,
+    doorSalt,
+    onDone: async (passKey) => {
+      doneErrands.add(passKey)
+      await onSnapshot(snapshotErrands(list))
+    },
+  })
+  return list
+}
+
+async function runDoorsStage(
+  ctx: RunContext,
+  tree: Tree,
+  scope: string[],
+  docket: Docket,
+  doneErrands: Set<string>,
+  doorSalt: Record<string, SaltSummary[]>,
+  saved: ErrandsSnapshot | undefined,
+  onSnapshot: (snap: ErrandsSnapshot) => Promise<void>,
+): Promise<Errands> {
+  ctx.emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
+  const list = await doorErrands(ctx, tree, scope, ctx.settings.doors)
+  if (saved) restoreDoorDuties(list, saved, doorSalt)
+  await onSnapshot(snapshotErrands(list))
+  await carryOut(ctx, tree, list.errands, docket, {
+    done: doneErrands,
+    doorSalt,
+    onDone: async (passKey, salt) => {
+      doneErrands.add(passKey)
+      if (salt) doorSalt[salt.seat] = salt.records
+      await onSnapshot(snapshotErrands(list))
+    },
+  })
+  return list
+}
+
 export async function audit(ctx: RunContext, options: AuditOptions = {}): Promise<AuditReport> {
   const { emit, settings } = ctx
   const seated = options.seats ?? ACCUSERS
@@ -95,21 +157,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     const startMs = performance.now()
     const seatFrom = ctx.budget.seats.length
     const out = await work()
-    const ms = Math.round(performance.now() - startMs)
-    const own = ctx.budget.seats.slice(seatFrom)
-    const active = own
-      .filter((s) => s.turns > 0)
-      .map((s) => s.ms)
-      .sort((a, b) => a - b)
-    const medianSeatMs = active.length === 0 ? 0 : active[Math.floor(active.length / 2)]!
-    stages.push({
-      stage,
-      ms,
-      seats: own.filter((s) => s.turns > 0).length,
-      exhausted: own.filter((s) => s.exhausted).length,
-      maxSeatMs: active.at(-1) ?? 0,
-      medianSeatMs,
-    })
+    stages.push(buildStageTiming(stage, Math.round(performance.now() - startMs), ctx.budget.seats.slice(seatFrom)))
     return out
   }
 
@@ -128,11 +176,11 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   const at = prior?.at ?? new Date().toISOString()
   const runId = prior?.runId ?? at.replace(/[:.]/g, "-")
   const store = new CheckpointStore(ctx.root, runId)
-  const completedStages = new Set<Stage>(prior?.completedStages ?? [])
+  const completedStages = new Set<Stage>(prior?.completedStages)
   const doneShifts = new Map<string, ShiftRecord>((prior?.doneShifts ?? []).map((s) => [s.key, s]))
-  const doneConfronts = new Set<string>(prior?.doneConfronts ?? [])
-  const doneErrands = new Set<string>(prior?.doneErrands ?? [])
-  const doorSalt: Record<string, SaltSummary[]> = { ...(prior?.doorSalt ?? {}) }
+  const doneConfronts = new Set<string>(prior?.doneConfronts)
+  const doneErrands = new Set<string>(prior?.doneErrands)
+  const doorSalt: Record<string, SaltSummary[]> = { ...prior?.doorSalt }
   const priorBills = prior?.bills ?? {}
   const priorSeatMetrics = prior?.seatMetrics ?? []
   if (prior?.stages.length) stages.unshift(...prior.stages)
@@ -146,33 +194,33 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     return found
   })
 
-  const docket = new Docket(tree, emit, prior?.findings ?? [])
+  const docket = new Docket(tree, emit, prior?.findings)
   let oaths: Errands = { errands: [], left: 0 }
   let doors: Errands = { errands: [], left: 0 }
 
-  const snapshot = (): AuditCheckpoint => ({
-    version: 1,
-    runId,
-    at,
-    tree: tree.print,
-    scope,
-    ...(options.lots !== undefined && { lotsLimit: options.lots }),
-    accusers: [...seated],
-    settings: pick(settings, ["salt", "lot", "orders", "promises", "doors"]),
-    completedStages: [...completedStages],
-    lies,
-    doneShifts: [...doneShifts.values()],
-    doneConfronts: [...doneConfronts],
-    ...(oathsSnapshot && { oaths: oathsSnapshot }),
-    ...(doorsSnapshot && { doors: doorsSnapshot }),
-    doneErrands: [...doneErrands],
-    doorSalt,
-    findings: docket.findings,
-    bills: mergeBills(priorBills, ctx.budget.bills),
-    seatMetrics: [...priorSeatMetrics, ...ctx.budget.seats],
-    stages,
-  })
-  const persist = () => store.save(snapshot())
+  const persist = () =>
+    store.save({
+      version: 1,
+      runId,
+      at,
+      tree: tree.print,
+      scope,
+      ...(options.lots !== undefined && { lotsLimit: options.lots }),
+      accusers: [...seated],
+      settings: pick(settings, ["salt", "lot", "orders", "promises", "doors"]),
+      completedStages: [...completedStages],
+      lies,
+      doneShifts: [...doneShifts.values()],
+      doneConfronts: [...doneConfronts],
+      ...(oathsSnapshot && { oaths: oathsSnapshot }),
+      ...(doorsSnapshot && { doors: doorsSnapshot }),
+      doneErrands: [...doneErrands],
+      doorSalt,
+      findings: docket.findings,
+      bills: mergeBills(priorBills, ctx.budget.bills),
+      seatMetrics: [...priorSeatMetrics, ...ctx.budget.seats],
+      stages,
+    })
 
   if (prior) {
     emit({
@@ -193,7 +241,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         }),
       )
     : 0
-  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("hunt")
+  markCompleted(ctx, completedStages, "hunt")
 
   const unheard = seated.includes("confronter")
     ? await timedStage("confront", () =>
@@ -206,48 +254,26 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         }),
       )
     : 0
-  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("confront")
+  markCompleted(ctx, completedStages, "confront")
 
   if (seated.includes("oathbreaker")) {
-    await timedStage("oaths", async () => {
-      emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
-      oaths = oathsSnapshot ? restoreOathErrands(oathsSnapshot) : await oathErrands(ctx, tree, scope)
-      oathsSnapshot = snapshotErrands(oaths)
-      await persist()
-      await carryOut(ctx, tree, oaths.errands, docket, {
-        done: doneErrands,
-        doorSalt,
-        onDone: async (passKey) => {
-          doneErrands.add(passKey)
-          oathsSnapshot = snapshotErrands(oaths)
-          await persist()
-        },
-      })
-      oathsSnapshot = snapshotErrands(oaths)
-    })
-    if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("oaths")
+    oaths = await timedStage("oaths", () =>
+      runOathsStage(ctx, tree, scope, docket, doneErrands, doorSalt, oathsSnapshot, async (snap) => {
+        oathsSnapshot = snap
+        await persist()
+      }),
+    )
+    markCompleted(ctx, completedStages, "oaths")
   }
 
   if (seated.includes("gatekeeper")) {
-    await timedStage("doors", async () => {
-      emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
-      doors = await doorErrands(ctx, tree, scope, settings.doors)
-      if (doorsSnapshot) restoreDoorDuties(doors, doorsSnapshot, doorSalt)
-      doorsSnapshot = snapshotErrands(doors)
-      await persist()
-      await carryOut(ctx, tree, doors.errands, docket, {
-        done: doneErrands,
-        doorSalt,
-        onDone: async (passKey, salt) => {
-          doneErrands.add(passKey)
-          if (salt) doorSalt[salt.seat] = salt.records
-          doorsSnapshot = snapshotErrands(doors)
-          await persist()
-        },
-      })
-      doorsSnapshot = snapshotErrands(doors)
-    })
-    if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("doors")
+    doors = await timedStage("doors", () =>
+      runDoorsStage(ctx, tree, scope, docket, doneErrands, doorSalt, doorsSnapshot, async (snap) => {
+        doorsSnapshot = snap
+        await persist()
+      }),
+    )
+    markCompleted(ctx, completedStages, "doors")
   }
 
   const { findings } = docket
@@ -256,10 +282,10 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     const proveCtx = settings.reserve > 0 ? { ...ctx, budget: ctx.budget.holdBack(settings.reserve) } : ctx
     return prosecute(proveCtx, tree, findings, persist)
   })
-  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("prove")
+  markCompleted(ctx, completedStages, "prove")
 
   await timedStage("arbitrate", () => arbitrate(ctx, tree, findings, persist))
-  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("arbitrate")
+  markCompleted(ctx, completedStages, "arbitrate")
 
   emit({ type: "stage", stage: "reckon", note: "grading the auditors" })
   const dutiesOf = ({ errands }: Errands) => errands.flatMap((errand) => errand.duties)

@@ -1,12 +1,12 @@
 // Semantics-preserving code disguise for memory-contamination checks (#12 Guard 3).
 //
 // Renames private/local identifiers deterministically and strips comments without altering
-// exports, public property keys, or runtime behaviour. Every disguised copy is verified
-// against its real check before it enters an evaluation run.
+// exports, public property keys, class methods, or runtime behaviour. Go renames are
+// coordinated across every file in the same package directory so cross-file calls stay valid.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { CODE, familyOf, lex } from "../../src/core/lex.ts"
-import { bare, field, isNode, type Node, nameOf, nodesIn, syntaxOf, walk } from "../../src/core/syntax.ts"
+import { field, isNode, type Node, nameOf, nodesIn, syntaxOf, walk } from "../../src/core/syntax.ts"
 import { sha } from "../../src/core/tree.ts"
 import { veil } from "../../src/core/veil.ts"
 
@@ -146,43 +146,41 @@ interface Edit {
   text: string
 }
 
+const byAlpha = (a: string, b: string) => a.localeCompare(b)
+
+/** Deterministic opaque alias for an identifier so disguised runs stay reproducible. */
+const aliasFor = (scope: string, name: string, seed: string, index: number) =>
+  `v_${sha(`${seed}\0${scope}\0${name}`).slice(0, 6)}_${index}`
+
 /**
  * Disguises one source file without changing its observable behaviour:
  * - Strips comments in place (`veil`).
  * - In JS/TS, renames strictly private (non-exported) top-level declarations whose names
- *   never appear as shorthand object keys or uncomputed member properties.
- * - In Python/Go, renames private `_helper` bindings on code tokens only.
+ *   are not shadowed or referenced in types/JSX.
+ * - In Python, renames only module-level (column-0) `_helper` functions, never class methods.
+ * - In Go, single-file mode only strips comments; package-wide Go renames happen in `disguiseDirectory`.
  */
 export function disguiseSource(path: string, text: string, seed = "disguise"): DisguiseResult {
   const family = familyOf(path)
   if (!family) return { text, renamed: {} }
   const stripped = veil(path, text).text
   if (family === "js") return disguiseScript(path, stripped, seed)
-  if (family === "python" || family === "c") return disguiseByTokens(path, stripped, family, seed)
+  if (family === "python") return disguisePythonModule(path, stripped, seed)
   return { text: stripped, renamed: {} }
 }
 
-/** Deterministic opaque alias for an identifier so disguised runs stay reproducible. */
-const aliasFor = (path: string, name: string, seed: string, index: number) =>
-  `v_${sha(`${seed}\0${path}\0${name}`).slice(0, 6)}_${index}`
-
-function disguiseScript(path: string, text: string, seed: string): DisguiseResult {
-  const program = syntaxOf(path, text)
-  if (!program) return { text, renamed: {} }
-  // Files using dynamic `eval` or `with` could observe local variable names at runtime.
+function hasDynamicScope(program: Node): boolean {
   let dynamic = false
   walk(program, (node) => {
-    if (node.type === "WithStatement") dynamic = true
-    if (node.type === "Identifier" && field(node, "name") === "eval") dynamic = true
-    return true
+    if (node.type === "WithStatement" || (node.type === "Identifier" && field(node, "name") === "eval")) dynamic = true
   })
-  if (dynamic) return { text, renamed: {} }
+  return dynamic
+}
 
-  const body = nodesIn(field(program, "body"))
+function collectTopLevelCandidates(body: Node[]): Set<string> {
   const exported = new Set<string>()
   const imported = new Set<string>()
   const candidates = new Set<string>()
-
   for (const stmt of body) {
     if (stmt.type === "ImportDeclaration") {
       for (const spec of nodesIn(field(stmt, "specifiers"))) {
@@ -192,120 +190,140 @@ function disguiseScript(path: string, text: string, seed: string): DisguiseResul
       continue
     }
     if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration") {
-      const decl = field(stmt, "declaration")
-      if (isNode(decl)) for (const name of declaredNames(decl)) exported.add(name)
-      for (const spec of nodesIn(field(stmt, "specifiers"))) {
-        const local = nameOf(field(spec, "local"))
-        const exp = nameOf(field(spec, "exported"))
-        if (local) exported.add(local)
-        if (exp) exported.add(exp)
-      }
+      recordExportedNames(stmt, exported)
       continue
     }
-    // Only top-level private functions and variables are candidates so method/class/type contracts stay intact.
     if (stmt.type === "FunctionDeclaration" || stmt.type === "VariableDeclaration") {
       for (const name of declaredNames(stmt)) if (name.length >= 3 && !JS_BUILTINS.has(name)) candidates.add(name)
     }
   }
-
   for (const name of [...exported, ...imported]) candidates.delete(name)
-  if (candidates.size === 0) return { text, renamed: {} }
+  return candidates
+}
 
-  // Exclude any candidate shadowed inside nested scopes or referenced in JSX/types so renaming stays 100% sound.
-  const shadowed = new Set<string>()
-  const propertyNodes = new Set<Node>()
-  const shorthandProps = new Map<Node, Node>()
-  const typeNodes = new Set<Node>()
+function recordExportedNames(stmt: Node, exported: Set<string>): void {
+  const decl = field(stmt, "declaration")
+  if (isNode(decl)) for (const name of declaredNames(decl)) exported.add(name)
+  for (const spec of nodesIn(field(stmt, "specifiers"))) {
+    const local = nameOf(field(spec, "local"))
+    const exp = nameOf(field(spec, "exported"))
+    if (local) exported.add(local)
+    if (exp) exported.add(exp)
+  }
+}
 
+interface ScriptContext {
+  shadowed: Set<string>
+  propertyNodes: Set<Node>
+  shorthandValues: Set<Node>
+  typeNodes: Set<Node>
+}
+
+const FUNCTION_NODES = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectMethod",
+  "ClassMethod",
+])
+
+function markPropertyNode(node: Node, ctx: ScriptContext): void {
+  if (
+    (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
+    field(node, "computed") === false
+  ) {
+    const prop = field(node, "property")
+    if (isNode(prop)) ctx.propertyNodes.add(prop)
+    return
+  }
+  if (node.type === "ObjectProperty") {
+    const key = field(node, "key")
+    const value = field(node, "value")
+    if (field(node, "shorthand") === true && isNode(key) && isNode(value)) {
+      ctx.shorthandValues.add(value)
+      ctx.propertyNodes.add(key)
+    } else if (field(node, "computed") === false && isNode(key)) {
+      ctx.propertyNodes.add(key)
+    }
+    return
+  }
+  if (
+    (node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassProperty") &&
+    !field(node, "computed")
+  ) {
+    const key = field(node, "key")
+    if (isNode(key)) ctx.propertyNodes.add(key)
+  }
+}
+
+function collectIdentifiers(root: Node, target: Set<string>): void {
+  walk(root, (inner) => {
+    if (inner.type === "Identifier") target.add(String(field(inner, "name")))
+  })
+}
+
+function analyzeScript(program: Node, body: Node[]): ScriptContext {
+  const ctx: ScriptContext = {
+    shadowed: new Set(),
+    propertyNodes: new Set(),
+    shorthandValues: new Set(),
+    typeNodes: new Set(),
+  }
   walk(program, (node) => {
     if (node.type.startsWith("TS") || node.type.startsWith("JSX")) {
       walk(node, (inner) => {
-        typeNodes.add(inner)
-        if (inner.type === "Identifier") shadowed.add(String(field(inner, "name")))
-        return true
+        ctx.typeNodes.add(inner)
+        if (inner.type === "Identifier") ctx.shadowed.add(String(field(inner, "name")))
       })
       return false
     }
-    if (
-      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-      field(node, "computed") === false
-    ) {
-      const prop = field(node, "property")
-      if (isNode(prop)) propertyNodes.add(prop)
+    markPropertyNode(node, ctx)
+    if (FUNCTION_NODES.has(node.type)) {
+      for (const param of nodesIn(field(node, "params"))) collectIdentifiers(param, ctx.shadowed)
     }
-    if (node.type === "ObjectProperty") {
-      const key = field(node, "key")
-      const value = field(node, "value")
-      if (field(node, "shorthand") === true && isNode(key) && isNode(value)) {
-        shorthandProps.set(value, key)
-        propertyNodes.add(key)
-      } else if (field(node, "computed") === false && isNode(key)) {
-        propertyNodes.add(key)
-      }
-    }
-    if (
-      (node.type === "ObjectMethod" || node.type === "ClassMethod" || node.type === "ClassProperty") &&
-      !field(node, "computed")
-    ) {
-      const key = field(node, "key")
-      if (isNode(key)) propertyNodes.add(key)
-    }
-    // Skip any candidate that is re-bound by a nested parameter or local declaration.
-    if (
-      node.type === "FunctionDeclaration" ||
-      node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression" ||
-      node.type === "ObjectMethod" ||
-      node.type === "ClassMethod"
-    ) {
-      for (const param of nodesIn(field(node, "params")))
-        walk(param, (inner) => {
-          if (inner.type === "Identifier") shadowed.add(String(field(inner, "name")))
-          return true
-        })
-    }
-    return true
   })
-
-  // Also check nested VariableDeclarations inside functions/blocks for shadowing.
   for (const stmt of body) {
     walk(stmt, (node) => {
-      if (node === stmt) return true
-      if (node.type === "VariableDeclaration" || node.type === "FunctionDeclaration" || node.type === "CatchClause") {
-        for (const name of declaredNames(node)) shadowed.add(name)
+      if (node === stmt) return
+      if (node.type === "VariableDeclaration" || node.type === "FunctionDeclaration") {
+        for (const name of declaredNames(node)) ctx.shadowed.add(name)
+      } else if (node.type === "CatchClause") {
         const param = field(node, "param")
-        if (isNode(param))
-          walk(param, (inner) => {
-            if (inner.type === "Identifier") shadowed.add(String(field(inner, "name")))
-            return true
-          })
+        if (isNode(param)) collectIdentifiers(param, ctx.shadowed)
       }
-      return true
     })
   }
+  return ctx
+}
 
-  for (const name of shadowed) candidates.delete(name)
+function disguiseScript(path: string, text: string, seed: string): DisguiseResult {
+  const program = syntaxOf(path, text)
+  if (!program || hasDynamicScope(program)) return { text, renamed: {} }
+  const body = nodesIn(field(program, "body"))
+  const candidates = collectTopLevelCandidates(body)
+  if (candidates.size === 0) return { text, renamed: {} }
+
+  const ctx = analyzeScript(program, body)
+  for (const name of ctx.shadowed) candidates.delete(name)
   if (candidates.size === 0) return { text, renamed: {} }
 
   const renamed: Record<string, string> = {}
-  const sorted = [...candidates].sort()
-  for (const [i, name] of sorted.entries()) renamed[name] = aliasFor(path, name, seed, i)
+  for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = aliasFor(path, name, seed, i)
 
   const edits: Edit[] = []
   walk(program, (node) => {
-    if (typeNodes.has(node) || node.type !== "Identifier") return true
-    if (propertyNodes.has(node)) return true
+    if (ctx.typeNodes.has(node) || ctx.propertyNodes.has(node) || node.type !== "Identifier") return
     const name = String(field(node, "name"))
     const next = renamed[name]
-    if (!next) return true
+    if (!next) return
     // Expand `{ foo }` into `{ foo: v_... }` so the emitted object key stays unchanged.
-    if (shorthandProps.has(node)) edits.push({ start: node.start, end: node.end, text: `${name}: ${next}` })
-    else edits.push({ start: node.start, end: node.end, text: next })
-    return true
+    edits.push({
+      start: node.start,
+      end: node.end,
+      text: ctx.shorthandValues.has(node) ? `${name}: ${next}` : next,
+    })
   })
-
-  const applied = applyEdits(text, edits)
-  return { text: applied, renamed }
+  return { text: applyEdits(text, edits), renamed }
 }
 
 function declaredNames(node: Node): string[] {
@@ -314,7 +332,7 @@ function declaredNames(node: Node): string[] {
     if (!isNode(target)) return
     walk(target, (inner) => {
       if (inner.type === "Identifier") names.push(String(field(inner, "name")))
-      return !inner.type.startsWith("TS")
+      if (inner.type.startsWith("TS")) return false
     })
   }
   const inner = field(node, "declaration")
@@ -328,33 +346,69 @@ function declaredNames(node: Node): string[] {
   return names
 }
 
-function disguiseByTokens(path: string, text: string, family: "python" | "c", seed: string): DisguiseResult {
-  const { zones } = lex(text, family)
-  // Python private helpers start with a single underscore (never dunder `__x__`).
-  const declPattern =
-    family === "python" ? /^[ \t]*def\s+(_[a-z][a-z0-9_]{2,})\s*\(/gm : /^func\s+([a-z][A-Za-z0-9_]{3,})\s*\(/gm
+/** Renames strictly module-level (column-0) Python `_helper` functions so class methods stay intact. */
+function disguisePythonModule(path: string, text: string, seed: string): DisguiseResult {
+  const { zones } = lex(text, "python")
   const candidates = new Set<string>()
-  for (const m of text.matchAll(declPattern)) {
+  for (const m of text.matchAll(/^def\s+(_[a-z][a-z0-9_]{2,})\s*\(/gm)) {
     const name = m[1]!
     if (zones[m.index] === CODE && !name.endsWith("__") && !PY_GO_KEYWORDS.has(name)) candidates.add(name)
   }
   if (candidates.size === 0) return { text, renamed: {} }
 
   const renamed: Record<string, string> = {}
-  for (const [i, name] of [...candidates].sort().entries()) {
-    renamed[name] = family === "python" ? `_${aliasFor(path, name, seed, i)}` : aliasFor(path, name, seed, i)
-  }
+  for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = `_${aliasFor(path, name, seed, i)}`
+  return { text: replaceCodeIdentifiers(text, zones, renamed), renamed }
+}
+
+function replaceCodeIdentifiers(text: string, zones: Uint8Array, renamed: Record<string, string>): string {
   const edits: Edit[] = []
-  for (const m of text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+  for (const m of text.matchAll(/[A-Za-z_]\w*/g)) {
     const name = m[0]
     const next = renamed[name]
     if (!next || zones[m.index] !== CODE) continue
-    // Never rename attribute accesses (`obj._helper`) or keyword args (`_helper=`).
     const before = text[m.index - 1] ?? ""
-    if (before === ".") continue
+    const after = text[m.index + name.length] ?? ""
+    // Never rename attribute accesses (`obj.name`) or Python keyword arguments (`name=`).
+    if (before === "." || (after === "=" && text[m.index + name.length + 1] !== "=")) continue
     edits.push({ start: m.index, end: m.index + name.length, text: next })
   }
-  return { text: applyEdits(text, edits), renamed }
+  return applyEdits(text, edits)
+}
+
+/** Coordinates package-wide unexported Go function renames across every `.go` file in one directory. */
+async function disguiseGoPackage(
+  dir: string,
+  files: { rel: string; to: string; text: string }[],
+  seed: string,
+  outMap: Map<string, Record<string, string>>,
+): Promise<void> {
+  const stripped = files.map((f) => ({ ...f, text: veil(f.rel, f.text).text }))
+  const lexed = stripped.map((f) => ({ ...f, zones: lex(f.text, "c").zones }))
+  const candidates = new Set<string>()
+  const blocked = new Set<string>()
+
+  for (const f of lexed) {
+    // Only top-level package functions (`func helper(`), never methods (`func (r *T) helper(`).
+    for (const m of f.text.matchAll(/^func\s+([a-z]\w{3,})\s*\(/gm)) {
+      const name = m[1]!
+      if (f.zones[m.index] === CODE && !PY_GO_KEYWORDS.has(name)) candidates.add(name)
+    }
+    // Block any name used as a selector (`.name`) or struct key (`name:`) in the package.
+    for (const m of f.text.matchAll(/(?:\.([a-z]\w{3,})\b|\b([a-z]\w{3,})\s*:)/g)) {
+      if (f.zones[m.index] === CODE) blocked.add((m[1] ?? m[2])!)
+    }
+  }
+  for (const name of blocked) candidates.delete(name)
+
+  const renamed: Record<string, string> = {}
+  for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = aliasFor(dir, name, seed, i)
+
+  for (const f of lexed) {
+    const body = Object.keys(renamed).length > 0 ? replaceCodeIdentifiers(f.text, f.zones, renamed) : f.text
+    await writeFile(f.to, body)
+    if (Object.keys(renamed).length > 0) outMap.set(f.rel, renamed)
+  }
 }
 
 function applyEdits(text: string, edits: Edit[]): string {
@@ -364,9 +418,11 @@ function applyEdits(text: string, edits: Edit[]): string {
   return out
 }
 
+const SKIP_DIRS = new Set([".git", "node_modules", ".venv"])
+
 /**
  * Copies `srcDir` into `dstDir` and disguises source files under `scope` (all source files if empty).
- * Returns the map of disguised paths to their rename tables.
+ * Coordinates Go renames package-wide per directory so cross-file references stay valid.
  */
 export async function disguiseDirectory(
   srcDir: string,
@@ -377,33 +433,44 @@ export async function disguiseDirectory(
   const inScope = (rel: string) =>
     scope.length === 0 || scope.some((s) => rel === s || rel.startsWith(`${s.replace(/\/$/, "")}/`))
   const map = new Map<string, Record<string, string>>()
+  const goByDir = new Map<string, { rel: string; to: string; text: string }[]>()
+
+  const copyFileEntry = async (rel: string): Promise<void> => {
+    const from = join(srcDir, rel)
+    const to = join(dstDir, rel)
+    await mkdir(dirname(to), { recursive: true })
+    const bytes = await readFile(from)
+    if (bytes.includes(0) || !familyOf(rel) || !inScope(rel)) {
+      await writeFile(to, bytes)
+      return
+    }
+    const text = bytes.toString("utf8")
+    if (rel.endsWith(".go")) {
+      const pkgDir = dirname(rel)
+      goByDir.set(pkgDir, [...(goByDir.get(pkgDir) ?? []), { rel, to, text }])
+      return
+    }
+    const result = disguiseSource(rel, text, seed)
+    await writeFile(to, result.text)
+    if (Object.keys(result.renamed).length > 0) map.set(rel, result.renamed)
+  }
+
   const visit = async (relDir: string): Promise<void> => {
     const entries = await readdir(join(srcDir, relDir), { withFileTypes: true })
     for (const entry of entries) {
-      if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".venv") continue
+      if (SKIP_DIRS.has(entry.name)) continue
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name
-      const from = join(srcDir, rel)
-      const to = join(dstDir, rel)
       if (entry.isDirectory()) {
-        await mkdir(to, { recursive: true })
+        await mkdir(join(dstDir, rel), { recursive: true })
         await visit(rel)
       } else if (entry.isFile()) {
-        await mkdir(dirname(to), { recursive: true })
-        const bytes = await readFile(from)
-        if (!bytes.includes(0) && familyOf(rel) && inScope(rel)) {
-          const result = disguiseSource(rel, bytes.toString("utf8"), seed)
-          await writeFile(to, result.text)
-          if (Object.keys(result.renamed).length > 0) map.set(rel, result.renamed)
-        } else {
-          await writeFile(to, bytes)
-        }
+        await copyFileEntry(rel)
       }
     }
   }
+
   await mkdir(dstDir, { recursive: true })
   await visit("")
+  for (const [pkgDir, files] of goByDir) await disguiseGoPackage(pkgDir, files, seed, map)
   return map
 }
-
-// Keep `bare` imported cleanly if needed by future AST helpers — avoid unused import warnings.
-void bare

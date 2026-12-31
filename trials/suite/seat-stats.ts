@@ -46,6 +46,37 @@ export function summarizeSeatMetrics(metrics: SeatMetrics[]): RoleStats[] {
   })
 }
 
+function printStageSummary(path: string, report: Partial<AuditReport>): void {
+  console.log(`=== ${path} ===`)
+  for (const stage of report.stages ?? []) {
+    const ratio = stage.medianSeatMs > 0 ? (stage.maxSeatMs / stage.medianSeatMs).toFixed(2) : "-"
+    console.log(
+      `  stage ${stage.stage.padEnd(10)} wall=${stage.ms}ms  seats=${stage.seats}  exhausted=${stage.exhausted}  p50=${stage.medianSeatMs}ms  max=${stage.maxSeatMs}ms  tail=${ratio}x`,
+    )
+  }
+}
+
+function printRoleAndSlowest(allMetrics: SeatMetrics[]): void {
+  const byRole = summarizeSeatMetrics(allMetrics)
+  if (byRole.length === 0) return
+  console.log("\nBy role (across all reports):")
+  for (const r of byRole) {
+    const pct = r.seats > 0 ? ((r.exhausted / r.seats) * 100).toFixed(1) : "0.0"
+    console.log(
+      `  ${r.role.padEnd(12)} seats=${String(r.seats).padEnd(4)} exhausted=${r.exhausted} (${pct}%)  avgTurns=${r.avgTurns}  p50=${r.p50Ms}ms  p95=${r.p95Ms}ms  max=${r.maxMs}ms  tail=${r.tailRatio}x`,
+    )
+  }
+  const slowest = allMetrics
+    .filter((m) => m.turns > 0)
+    .toSorted((a, b) => b.ms - a.ms)
+    .slice(0, 10)
+  console.log("\nTop 10 slowest seats:")
+  for (const s of slowest) {
+    const flag = s.exhausted ? " [EXHAUSTED]" : ""
+    console.log(`  ${s.ms}ms  turns=${s.turns}/${s.maxTurns}${flag}  ${s.end}  ${s.seat}`)
+  }
+}
+
 async function main(): Promise<void> {
   const paths = process.argv.slice(2)
   if (paths.length === 0) {
@@ -55,34 +86,10 @@ async function main(): Promise<void> {
   const allMetrics: SeatMetrics[] = []
   for (const path of paths) {
     const report = (await Bun.file(path).json()) as Partial<AuditReport>
-    console.log(`=== ${path} ===`)
-    for (const stage of report.stages ?? []) {
-      const ratio = stage.medianSeatMs > 0 ? (stage.maxSeatMs / stage.medianSeatMs).toFixed(2) : "-"
-      console.log(
-        `  stage ${stage.stage.padEnd(10)} wall=${stage.ms}ms  seats=${stage.seats}  exhausted=${stage.exhausted}  p50=${stage.medianSeatMs}ms  max=${stage.maxSeatMs}ms  tail=${ratio}x`,
-      )
-    }
+    printStageSummary(path, report)
     allMetrics.push(...(report.seatMetrics ?? []))
   }
-  const byRole = summarizeSeatMetrics(allMetrics)
-  if (byRole.length > 0) {
-    console.log("\nBy role (across all reports):")
-    for (const r of byRole) {
-      const pct = r.seats > 0 ? ((r.exhausted / r.seats) * 100).toFixed(1) : "0.0"
-      console.log(
-        `  ${r.role.padEnd(12)} seats=${String(r.seats).padEnd(4)} exhausted=${r.exhausted} (${pct}%)  avgTurns=${r.avgTurns}  p50=${r.p50Ms}ms  p95=${r.p95Ms}ms  max=${r.maxMs}ms  tail=${r.tailRatio}x`,
-      )
-    }
-    const slowest = allMetrics
-      .filter((m) => m.turns > 0)
-      .toSorted((a, b) => b.ms - a.ms)
-      .slice(0, 10)
-    console.log("\nTop 10 slowest seats:")
-    for (const s of slowest)
-      console.log(
-        `  ${s.ms}ms  turns=${s.turns}/${s.maxTurns}${s.exhausted ? " [EXHAUSTED]" : ""}  ${s.end}  ${s.seat}`,
-      )
-  }
+  printRoleAndSlowest(allMetrics)
 }
 
 if (import.meta.main) await main()

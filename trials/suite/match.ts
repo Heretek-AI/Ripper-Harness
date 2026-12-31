@@ -19,6 +19,7 @@ const DEFAULT_JUDGES: Judge[] = [
 ]
 const AT_ONCE = 12
 const LONGEST = 7000
+const byAlpha = (a: string, b: string) => a.localeCompare(b)
 
 export type Degree = "whole" | "part"
 export type Ruling = Record<string, Degree>
@@ -102,6 +103,10 @@ ${known.join("\n\n")}
 Answer with JSON alone: {"why": "one sentence", "matches": [{"id": "...", "degree": "whole" or "part"}]}, with an empty list for no match.`
 }
 
+function hasCompleteRulings(entry: MatchEntry, judgeCount: number): boolean {
+  return entry.rulings.length === judgeCount && entry.rulings.every((r) => r !== null)
+}
+
 /** Matches findings from one or more runs against a generic BugKeyEntry list using two blind judges. */
 export async function blindMatch(options: {
   project: string
@@ -111,7 +116,7 @@ export async function blindMatch(options: {
   outPath: string
   includeUnproven?: boolean
   judges?: Judge[]
-}): Promise<{ entries: MatchEntry[]; dollars: number; unsure: MatchEntry[] }> {
+}): Promise<{ entries: MatchEntry[]; dollars: number; unsure: MatchEntry[]; incomplete: number }> {
   const judges = options.judges ?? DEFAULT_JUDGES
   const brief = buildBrief(options.project, options.baseSha, options.key)
   const asked = Bun.hash(JSON.stringify([brief, judges.map((j) => j.model), LONGEST])).toString(36)
@@ -136,7 +141,7 @@ export async function blindMatch(options: {
   const before: MatchEntry[] = (await outFile.exists()) ? await outFile.json() : []
   if (before.some((e) => e.asked !== asked))
     throw new Error(`${options.outPath} holds answers to another key, brief or pair of judges. Name a new file.`)
-  const settled = new Map(before.filter((e) => e.rulings.length > 0 && !e.rulings.includes(null)).map((e) => [e.id, e]))
+  const settled = new Map(before.filter((e) => hasCompleteRulings(e, judges.length)).map((e) => [e.id, e]))
   for (const entry of pool) entry.rulings = settled.get(entry.id)?.rulings ?? []
 
   let dollars = 0
@@ -181,8 +186,13 @@ export async function blindMatch(options: {
     }
   }
 
-  if (process.env.LLM_URL) {
-    const open = pool.filter(({ rulings }) => rulings.length === 0)
+  const open = pool.filter((entry) => !hasCompleteRulings(entry, judges.length))
+  if (open.length > 0) {
+    if (!process.env.LLM_URL || !process.env.LLM_KEY) {
+      throw new Error(
+        `Cannot grade ${open.length} uncached finding(s) without LLM_URL and LLM_KEY; offline reuse is only allowed when all findings have cached rulings.`,
+      )
+    }
     const queue = open.map((entry) => ({ entry, at: Math.random() })).sort((a, b) => a.at - b.at)
     const work = async () => {
       for (let next = queue.pop(); next; next = queue.pop()) {
@@ -194,15 +204,32 @@ export async function blindMatch(options: {
   }
   await Bun.write(options.outPath, JSON.stringify(pool, null, 2))
 
+  const incomplete = pool.filter((e) => !hasCompleteRulings(e, judges.length)).length
   const unsure = pool
-    .filter(({ rulings: [a, b] }) => a === null || b === null || options.key.some(({ id }) => a?.[id] !== b?.[id]))
+    .filter(
+      (entry) =>
+        !hasCompleteRulings(entry, judges.length) ||
+        options.key.some(({ id }) => entry.rulings[0]?.[id] !== entry.rulings[1]?.[id]),
+    )
     .sort((a, b) => a.id.localeCompare(b.id))
-  return { entries: pool, dollars, unsure }
+  return { entries: pool, dollars, unsure, incomplete }
 }
 
-/** Extracts known bug IDs agreed by both blind judges across all findings and within the first 10 findings. */
-export function agreedByJudges(entries: MatchEntry[], runName: string): { top10: string[]; total: string[] } {
+/**
+ * Extracts known bug IDs agreed by both blind judges across all findings and within the first 10.
+ * Refuses to produce a score if any finding lacks complete non-null judge rulings.
+ */
+export function agreedByJudges(
+  entries: MatchEntry[],
+  runName: string,
+  judgeCount = 2,
+): { top10: string[]; total: string[] } {
   const own = entries.filter((e) => e.run === runName).sort((a, b) => a.index - b.index)
+  const missing = own.filter((e) => !hasCompleteRulings(e, judgeCount))
+  if (missing.length > 0)
+    throw new Error(
+      `Cannot score ${runName}: ${missing.length} finding(s) lack complete rulings from all ${judgeCount} judges.`,
+    )
   const agreed = (subset: MatchEntry[]) => {
     const ids = new Set<string>()
     for (const { rulings } of subset) {
@@ -210,7 +237,7 @@ export function agreedByJudges(entries: MatchEntry[], runName: string): { top10:
       if (!a || !b) continue
       for (const id of Object.keys(a)) if (b[id]) ids.add(id)
     }
-    return [...ids].sort()
+    return [...ids].sort(byAlpha)
   }
   return { top10: agreed(own.slice(0, 10)), total: agreed(own) }
 }
@@ -242,7 +269,7 @@ async function main(): Promise<void> {
     if (at < 1) throw new Error(`Expected <name>=<path>, got "${arg}".`)
     return { name: arg.slice(0, at), path: arg.slice(at + 1) }
   })
-  const { entries, dollars, unsure } = await blindMatch({
+  const { entries, dollars, unsure, incomplete } = await blindMatch({
     project,
     baseSha,
     key,
@@ -250,7 +277,9 @@ async function main(): Promise<void> {
     outPath: values.out,
     includeUnproven: values.charges || Boolean(process.env.CHARGES),
   })
-  console.log(`${entries.length} findings, the judges differ on ${unsure.length}, $${dollars.toFixed(3)} this time`)
+  console.log(
+    `${entries.length} findings, the judges differ on ${unsure.length} (${incomplete} incomplete), $${dollars.toFixed(3)} this time`,
+  )
   for (const { id, text, rulings } of unsure)
     console.log(`${id}  ${text.split("\n")[0]?.slice(0, 110)}\n    ${JSON.stringify(rulings)}`)
 }

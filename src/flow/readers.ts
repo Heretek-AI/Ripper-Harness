@@ -107,7 +107,7 @@ export async function hunt(
       })
       // Whoever ran out of turns after reading the whole lot has read it. The planted defects say whether he was awake.
       if (shift.end === "spent" && eyes.unread(lot.files).length === 0) shift.end = "closed"
-      if (!ctx.signal.aborted && !ctx.budget.gone && shift.end && shift.end !== "failed") {
+      if (shift.end === "closed" || (!ctx.signal.aborted && !ctx.budget.gone && shift.end && shift.end !== "failed")) {
         await checkpoint?.onDone({
           key: shift.key,
           lotId: lot.id,

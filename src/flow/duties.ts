@@ -164,7 +164,7 @@ export function restoreDoorDuties(
   const bySeat = new Map(saved.errands.map((e) => [e.seat, e.duties]))
   for (const errand of errands.errands) {
     const prior = bySeat.get(errand.seat)
-    if (prior && prior.length === errand.duties.length) errand.duties = prior.map((d) => ({ ...d }))
+    if (prior?.length === errand.duties.length) errand.duties = prior.map((d) => ({ ...d }))
     if (doorSalt[errand.seat]) errand.planted = []
   }
 }
@@ -415,7 +415,7 @@ export async function carryOut(
         signal: ctx.signal,
         emit: ctx.emit,
       })
-      if (!ctx.signal.aborted && !ctx.budget.gone && end !== "failed") {
+      if (end === "closed" || (!ctx.signal.aborted && !ctx.budget.gone && end !== "failed")) {
         const salt =
           name === seat && planted.length > 0
             ? {

@@ -6,9 +6,9 @@ Every new model moves the training cutoff forward, which ages any public bug sui
 
 - **Key builders do not edit `src/`.** Run `build-keys.py` and sealed `guards.ts` in an isolated session or machine separate from whoever tunes Ripper's reviewers or prompts.
 - **No hidden bugs in git.** Every key, fix patch, manifest, and memory-guard record stays under `$SUITE` outside this repository.
-- **Split strictly by project, never by bug:**
-  - **Open (Tuning):** `teamwork-fa59b71`, `hono`, `agents`
-  - **Sealed (Held-Out):** `opencode`, `crush`, `teamwork-1620ade`
+- **Split strictly by canonical upstream project, never by bug or revision:**
+  - **Open (Tuning):** `opencode-teamwork-v2` (all revisions, including `fa59b71`), `hono`, `agents`
+  - **Sealed (Held-Out):** `opencode`, `crush`
 - **Never send unseen code or hidden bugs to providers that train on inputs** (such as `iceman-contributor-free` or `beam-contributor`).
 
 ## Step-by-Step Monthly / New-Model Refresh

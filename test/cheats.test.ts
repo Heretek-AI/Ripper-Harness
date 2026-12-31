@@ -396,4 +396,91 @@ test("suite grading is forward-only, enforces project splits, and catches contam
     jail,
   )
   expect(verified.passed).toBe(true)
+  const { agreedByJudges } = await import("../trials/suite/match.ts")
+  // Canonical project split (#11): revisions of the same upstream repo cannot straddle open & sealed.
+  expect(() =>
+    validateSplitByProject({
+      version: 1,
+      cutoffDate: "2026-12-08T00:00:00Z",
+      splitPolicy: "by-project",
+      cases: [
+        {
+          id: "t1",
+          project: "teamwork-fa59b71",
+          kind: "later-fix",
+          half: "open",
+          repoPath: "a",
+          baseSha: "1",
+          scope: { small: [], full: [] },
+          keyPath: "k",
+        },
+        {
+          id: "t2",
+          project: "teamwork-1620ade",
+          kind: "later-fix",
+          half: "sealed",
+          repoPath: "b",
+          baseSha: "2",
+          scope: { small: [], full: [] },
+          keyPath: "k",
+        },
+      ],
+    }),
+  ).toThrow("Project-level split violated")
+
+  // Python disguise preserves class methods while renaming module-level private helpers.
+  const py = `def _top_helper():\n    return 1\nclass Box:\n    def _method(self):\n        return _top_helper()\n`
+  const pyDisg = disguiseSource("src/box.py", py, "seed1")
+  expect(pyDisg.renamed._top_helper).toBeDefined()
+  expect(pyDisg.renamed._method).toBeUndefined()
+  expect(pyDisg.text).toContain("def _method(self):")
+
+  // Missing judge rulings must fail loudly instead of silently reporting 0 matches.
+  expect(() =>
+    agreedByJudges([{ id: "e1", run: "r1", index: 0, text: "bug", asked: "a", rulings: [null, {}] }], "r1"),
+  ).toThrow("lack complete rulings")
+
+  // Intent harness rejects probes writing outside .repro/ and planted breaks targeting non-holds statements.
+  const badIntent = await verifyIntentCase(
+    s.root,
+    {
+      id: "cheat-intent",
+      repo: "reliquary",
+      baseSha: "head",
+      intentFile: "INTENT.md",
+      testCmd: "true",
+      statements: [
+        {
+          id: "overwrite-attempt",
+          text: "Cannot overwrite product file",
+          quote: "x",
+          expected: "holds",
+          check: {
+            files: [{ path: "src/session.ts", content: "export const hacked = true" }],
+            command: "echo INTENT=holds",
+            holds: "INTENT=holds",
+            fails: "INTENT=fails",
+          },
+        },
+        {
+          id: "already-broken",
+          text: "Already broken",
+          quote: "x",
+          expected: "broken",
+          check: {
+            files: [],
+            command: "echo INTENT=fails",
+            holds: "INTENT=holds",
+            fails: "INTENT=fails",
+          },
+        },
+      ],
+      plantedBreaks: [{ id: "fake-break", statementId: "already-broken", patch: patchChaff, note: "unrelated" }],
+      chaff: [],
+    },
+    jail,
+  )
+  expect(badIntent.passed).toBe(false)
+  expect(badIntent.statements[0]?.ok).toBe(false)
+  expect(badIntent.plantedBreaks[0]?.ok).toBe(false)
 })

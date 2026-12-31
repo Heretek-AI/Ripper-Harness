@@ -28,6 +28,8 @@ export interface CaseSpec {
   keyPath: string
   /** Optional path to preinstalled dependencies if kept separate from `repoPath`. */
   modulesPath?: string
+  /** Optional project test command used by #12 Guard 3 to verify disguised copies behave identically. */
+  testCmd?: string
   /** Optional recorded memory-guard report for this case (#12). */
   memoryGuardPath?: string
 }
@@ -37,7 +39,7 @@ export interface SuiteManifest {
   version: 1
   /** ISO-8601 cutoff date: every later-fix bug must have been fixed strictly after this instant. */
   cutoffDate: string
-  /** Enforced in code: open and sealed halves partition by project, never by individual bug. */
+  /** Enforced in code: open and sealed halves partition by canonical project, never by bug or revision. */
   splitPolicy: "by-project"
   cases: CaseSpec[]
 }
@@ -130,8 +132,8 @@ export interface RunGrade {
   top10Known: string[]
   /** Known bugs matched across all results. */
   totalKnown: string[]
-  /** Findings whose repro still fires on repaired code, or blind-matched false alarms. */
-  falseAlarmsOnRepaired: number
+  /** Findings whose repro still fires on repaired code; undefined when not measured. */
+  falseAlarmsOnRepaired?: number
   costUsd: number
   wallSeconds: number
   /** Rank-order ablation on the same findings (supports #14 validation). */
@@ -155,16 +157,25 @@ export interface SuiteGradeReport {
     runs: number
     top10Known: SpreadStats
     totalKnown: SpreadStats
-    falseAlarmsOnRepaired: SpreadStats
+    /** Present only when at least one run measured repaired-code false alarms. */
+    falseAlarmsOnRepaired?: SpreadStats
     costUsd: SpreadStats
     wallSeconds: SpreadStats
   }[]
   runs: RunGrade[]
 }
 
+/** Maps revision-qualified aliases back to their canonical upstream project identity (#11). */
+const CANONICAL_PROJECTS: Record<string, string> = {
+  "teamwork-fa59b71": "opencode-teamwork-v2",
+  "teamwork-1620ade": "opencode-teamwork-v2",
+}
+
+export const canonicalProject = (name: string): string => CANONICAL_PROJECTS[name] ?? name
+
 /**
- * Enforces #11's project-level split invariant: no project may appear in both the open
- * (tuning) half and the sealed (held-out) half.
+ * Enforces #11's project-level split invariant: no upstream project (across any of its revisions)
+ * may appear in both the open (tuning) half and the sealed (held-out) half.
  */
 export function validateSplitByProject(manifest: SuiteManifest): void {
   if (manifest.splitPolicy !== "by-project")
@@ -172,13 +183,18 @@ export function validateSplitByProject(manifest: SuiteManifest): void {
   const openProjects = new Set<string>()
   const sealedProjects = new Set<string>()
   for (const item of manifest.cases) {
-    if (item.half === "open") openProjects.add(item.project)
-    else sealedProjects.add(item.project)
+    const project = canonicalProject(item.project)
+    if (item.half === "open") openProjects.add(project)
+    else sealedProjects.add(project)
   }
   const overlap = [...openProjects].filter((p) => sealedProjects.has(p))
   if (overlap.length > 0)
     throw new Error(`Project-level split violated: ${overlap.join(", ")} appear in both open and sealed halves.`)
 }
+
+/** Filters out bugs quarantined for `model` by #12 Guard 2, shared equally by Ripper and OpenCode. */
+export const activeBugsForModel = (key: BugKeyEntry[], model?: string): BugKeyEntry[] =>
+  key.filter((bug) => !model || !(bug.quarantined ?? []).some((q) => q.model === model))
 
 /** Computes spread statistics across runs (min, median, max, population std, optional union). */
 export function spreadOf(perRun: number[], union?: number): SpreadStats {

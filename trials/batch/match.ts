@@ -5,6 +5,7 @@
 // Two models of different vendors read each finding on its own, in random order, next to the key. Where they differ, both
 // answers are kept for a person, still without the name of the run. Environment: LLM_URL and LLM_KEY. CHARGES=1 takes every
 // charge in a report by Ripper, proven or not, to see what its readers noticed.
+import { findingsIn } from "../suite/match.ts"
 import { BROKEN, KEY } from "../teamwork-fa59b71/key.ts"
 
 interface Judge {
@@ -30,54 +31,6 @@ interface Entry {
   asked?: string
   /** One for each judge, and null from one who gave no answer that could be read. */
   rulings: (Ruling | null)[]
-}
-
-/** Sections on what was clean, on method and on cleaning up report nothing. */
-const NO_FINDING = [
-  "clean",
-  "summary",
-  "method",
-  "environment",
-  "coverage",
-  "scope",
-  "baseline",
-  "note",
-  "severity counts",
-]
-
-function sectionsOf(markdown: string): string[] {
-  let fenced = false
-  const sections: string[][] = []
-  for (const line of markdown.split("\n")) {
-    if (line.trimStart().startsWith("```")) fenced = !fenced
-    if (!fenced && line.startsWith("## ")) sections.push([line.slice(3)])
-    else if (!fenced && (line.startsWith("# ") || line.startsWith("### Wave"))) sections.push([""])
-    else sections.at(-1)?.push(line)
-  }
-  const reports = ([title]: string[]) =>
-    title !== undefined &&
-    title !== "" &&
-    !NO_FINDING.some((words) => title.toLowerCase().startsWith(words)) &&
-    !/clean areas|audit summary/i.test(title)
-  return sections.filter(reports).map((lines) => lines.join("\n").trim())
-}
-
-interface Reported {
-  state: string
-  summary?: string
-  accusation: { title: string; file: string; lines: number[]; excerpt: string; why: string }
-}
-
-async function findingsIn(path: string): Promise<string[]> {
-  if (!path.endsWith(".json")) return sectionsOf(await Bun.file(path).text())
-  const { findings, issues } = await Bun.file(path).json()
-  if (issues)
-    return issues.map((i: Record<string, string>) => [i.title, i.location, i.violates, i.impact, i.repro].join("\n"))
-  return (findings as Reported[])
-    .filter(({ state }) => process.env.CHARGES || state === "proven" || state === "disputed")
-    .map(({ accusation: a, summary }) =>
-      [a.title, `${a.file}:${a.lines.join("-")}`, a.excerpt, a.why, summary ?? ""].join("\n"),
-    )
 }
 
 const known = KEY.map(
@@ -138,7 +91,7 @@ const [out, ...runs] = process.argv.slice(2) as [string, ...string[]]
 const pool: Entry[] = []
 for (const run of runs) {
   const at = run.indexOf("=")
-  const own = await findingsIn(run.slice(at + 1))
+  const own = await findingsIn(run.slice(at + 1), Boolean(process.env.CHARGES))
   console.log(`${run.slice(0, at)}: ${own.length} findings`)
   for (const text of own)
     pool.push({ id: Bun.hash(text).toString(36).slice(0, 7), run: run.slice(0, at), text, asked: ASKED, rulings: [] })

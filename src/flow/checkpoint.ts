@@ -115,10 +115,11 @@ export function mergeBills(
   for (const [role, bill] of current) {
     const prev = out[role]
     if (!prev) out[role] = { ...bill }
-    else
+    else {
+      const effort = bill.effort ?? prev.effort
       out[role] = {
         model: bill.model,
-        ...(bill.effort ? { effort: bill.effort } : prev.effort ? { effort: prev.effort } : {}),
+        ...(effort && { effort }),
         turns: prev.turns + bill.turns,
         input: prev.input + bill.input,
         cached: prev.cached + bill.cached,
@@ -127,6 +128,7 @@ export function mergeBills(
           cost: (prev.cost ?? 0) + (bill.cost ?? 0),
         }),
       }
+    }
   }
   return out
 }
