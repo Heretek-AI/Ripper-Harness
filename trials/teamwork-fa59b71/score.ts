@@ -1,7 +1,8 @@
 // Which known defects a Ripper report found: bun trials/teamwork-fa59b71/score.ts <clone> <report.json>
 //
 // No wording is compared. A finding is a known defect when its cure turns the key's check around, or when
-// the key's cure turns the finding's repro around.
+// the key's cure turns the finding's repro around. That is generous: a cure that refuses the check for a reason of its
+// own counts as well, so read what is listed before believing the number.
 import { inBatches } from "../../src/core/bench.ts"
 import { fire, saidOnly } from "../../src/core/probe.ts"
 import { applyCure } from "../../src/core/proof.ts"
@@ -18,7 +19,14 @@ const source = new Map(
 type Cure = { start: number; end: number; text: string }
 const curing = (file: string, cure: Cure) => raise((path, body) => (path === file ? applyCure(body, cure) : body))
 
-const shown = findings.filter((f) => f.accusation.repro && (f.state === "proven" || f.state === "disputed"))
+const claimed = findings.filter((f) => f.accusation.repro && (f.state === "proven" || f.state === "disputed"))
+// A repro that measures time can hold on a busy machine and nowhere else, and then any cure at all seems to mend it.
+const gone = new Set<string>()
+await inBatches(claimed, 2, async ({ id, accusation: { repro } }) => {
+  for (let round = 0; round < 3; round++)
+    if (!saidOnly(await fire(repro!, () => raise()), repro!.bug, repro!.fixed)) return void gone.add(id)
+})
+const shown = claimed.filter(({ id }) => !gone.has(id))
 const matches = new Map<string, Known[]>(shown.map((f) => [f.id, []]))
 await inBatches(
   shown.flatMap((finding) => KEY.map((known) => ({ finding, known }))),
@@ -45,6 +53,9 @@ console.log(`\nAll known defects:                 ${count(KEY)}`)
 console.log(`Those pull request 1431 repaired:  ${count(KEY.filter((k) => k.by.includes("pr-1431")))}`)
 console.log(`The same, visible in the code:     ${count(KEY.filter((k) => k.by.includes("pr-1431") && !k.outside))}`)
 console.log(`\nVerdict: ${reckoning.verdict}. ${reckoning.because}`)
+console.log(`\nNot shown any more, though the code is untouched: ${gone.size}`)
+for (const { id, accusation: a } of claimed.filter((f) => gone.has(f.id)))
+  console.log(`  ${id} ${a.file}:${a.lines[0]} ${a.title}`)
 const fresh = shown.filter((f) => matches.get(f.id)!.length === 0)
 console.log(`\nShown by running and not in the key, for a person to judge: ${fresh.length}`)
 for (const { id, state, accusation: a, summary } of fresh)

@@ -52,6 +52,7 @@ const given = report.findings.filter((f) => ids.includes(f.id))
 if (given.length < new Set(ids).size) throw new Error("The report does not have all of these charges.")
 const wanted = new Set(given.map(themeOf))
 const findings = mode === "only" ? given : report.findings.filter((f) => wanted.has(themeOf(f)))
+for (const finding of findings) finding.aside = undefined
 console.log(`${findings.length} charges from ${wanted.size} of ${themes.length} themes`)
 
 await prosecute(ctx, tree, findings)

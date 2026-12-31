@@ -2,37 +2,63 @@
 
 The same task for different set-ups, several times each, so that luck does not pass for quality. The first batch reads [opencode-teamwork-v2 at `fa59b71`](../teamwork-fa59b71/README.md), whose 16 known defects are public. A second batch is meant for code whose defects no set-up has been tuned on.
 
-## Results so far, 2026-12-30
+## Results of the first batch, 2026-12-30
 
-All runs used Muse Ember 1.1 at effort `max`, with no network. Prices are list prices. The batch was stopped halfway, so this is not the final comparison.
+All runs used Muse Ember 1.1 at effort `max`, with no network. Prices are list prices. "Known" counts the defects that both matching models recognise, without seeing which set-up a finding came from. In brackets is what at least one of them recognises.
 
-| Set-up | Run | Findings | Known defects, of 16 | Price |
+| Set-up | Run | Findings | Known, of 16 | Price |
 |---|---|---|---|---|
-| OpenCode, no prompt ([`plain.md`](plain.md)) | 1 | 12 | 3, two only in part | $0.07 |
-| | 2 | 25 | 5 | $0.28 |
+| OpenCode, no prompt ([`plain.md`](plain.md)) | 1 | 12 | 3 | $0.07 |
+| | 2 | 25 | 5 (6) | $0.28 |
 | | 3 | 6 | 3 | $0.07 |
-| | together | 43 | 6, one only in part | $0.42 |
-| Prompt of issue 1280 in one conversation | 1, stopped | 75 | 4 | $0.52 |
-| | 2 and 3 | not run | | |
+| | together | 43 | **6** (7) | $0.42 |
+| Prompt of issue 1280 in one conversation | 1 | 57 | 3 (4) | $0.65 |
+| | 2 | 30 | 1 | $0.64 |
+| | 3 | 59 | 4 | $0.63 |
+| | together | 146 | **5** | $1.91 |
+| Ripper with the new reviewers, proven | 1, cut off | not comparable | 4 (5) | $3.75 |
+| | 2 | 128 | 5 (7) | $5.11 |
+| | 3 | 131 | 2 (4) | $4.92 |
+| | together | | **7** (10) | $13.78 |
+| The same, charged but not always proven | 1, cut off | 543 | 9 (11) | |
+| | 2 | 532 | 8 | |
+| | 3 | 600 | 9 | |
+| | together | 1,675 | 11 (13) | |
 | For comparison, from the [first trial](../teamwork-fa59b71/README.md): | | | | |
-| Ripper, before the new reviewers | 1 | 94 | 2, one only in part | $2.85 |
-| Prompt of issue 1280 as 24 separate agents | 1 | 166 | 10, four only in part | $1.02 |
+| Ripper before the new reviewers | 1 | 94 | 2 | $2.85 |
+| Prompt of issue 1280 as 24 separate agents | 1 | 166 | 8 (11) | $1.02 |
 
-What this says: OpenCode without any prompt found at least as many as Ripper in every run, for a tenth to a fortieth of the price.
+**The rule is not met: 7 of 16, and 10 were needed.** The second batch does not start by itself.
 
-Which ones:
+What this says:
 
-- Plain 1: `gate-by-anyone`, and in part `sessions-scanned-once` and `lost-in-the-workspace`.
-- Plain 2: `sessions-scanned-once`, `owned-link-leads-out`, `gate-by-anyone`, `approval-by-an-agent`, `workers-that-hire`.
-- Plain 3: `owned-link-leads-out`, `gate-by-anyone`, `approval-by-an-agent`.
-- 1280, stopped: `gate-by-anyone`, `approval-by-an-agent`, `workers-that-hire`, `command-fails-in-silence`. It had the reports of 11 of the 12 teams of its first wave, and no second wave.
+- Ripper now sees far more: it charged 8 or 9 of the 16 in each run and 11 over all three, more than any other set-up here. The old one proved 2.
+- It then loses about half of that on its own. It stops proving in one part of the code after 8 defects (`theme`), whether or not they matter. In runs 2 and 3 it set 353 of 532 and 442 of 600 charges aside untried. The part with most of the known defects got 77 charges for 26 places in run 2, and 67 of them were set aside.
+- Without that limit, the charges that match a known defect were proven for 7 of the 16 in each run and 9 together, so that alone would not have met the rule either. The number also flatters Ripper, because only matching charges were tried.
+- For the price it is still poor. Plain OpenCode has 6 after three runs for $0.42, Ripper 7 for $13.78.
+
+Which ones, proven, over the three runs of Ripper: `gate-by-anyone`, `approval-by-an-agent`, `owned-link-leads-out`, `sessions-scanned-once`, `workers-that-hire`, `busy-taken-for-idle`, and `another-model` in part. Charged and never proven under the limit: `gate-without-a-run`, `gate-of-another-milestone`, `approval-of-something-else`, `shell-without-limits`.
+
+Who saw them, by both matching models, in runs 1, 2 and 3:
+
+| Seat | Known defects charged | Charges |
+|---|---|---|
+| Readers (`hunter`) | 8, 2, 4 | 253, 219, 269 |
+| Promise breakers (`oathbreaker`) | 8, 7, 7 | 256, 238, 227 |
+| Gatekeepers (`gatekeeper`) | cut off, 5, 5 | 34, 56 in runs 2 and 3 |
+| `confronter` | 1, 0, 1 | 34, 41, 48 |
+
+The promise breakers are the steady ones. The readers swing between 2 and 8.
+
+**Telling readers about planted defects** does no harm that one run can show. Without the warning (`"forewarn": false`) they caught 56% of the planted defects, with it 55, 60 and 50%. Of the known defects they charged 4, against 8, 2 and 4.
 
 How far to trust it:
 
-- One reader matched findings to the key by hand and knew which set-up each came from. The plan asks for a blind match, so do that again before calling it final.
-- The findings that are not in the key were not checked for truth, except the ones that went into [issue 1436](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1436).
-- The first trial sent no effort. Muse Ember then uses `max`, by its documentation and by a count of its reasoning tokens.
-- The runs shared a machine of four cores, and several test suites ran at once. Findings about slow or flaky tests come from that.
+- The reviewers were built with these 16 defects in mind, so none of this says how Ripper does on other code.
+- Run 1 was stopped by a time limit before its gatekeepers were through. Its proofs were made afterwards with [`prove-part.ts`](prove-part.ts), by Ripper's own rules, for the 6 of 19 parts that hold a charge matching a known defect. That is enough for this count and nothing else.
+- All 259 defects that runs 2 and 3 call proven or disputed were asked again on a quiet machine. One no longer holds: it measured time, and three audits at once had made the machine slow.
+- [`score.ts`](../teamwork-fa59b71/score.ts) gave run 2 14 of 16 before that was noticed, because any cure at all seems to mend a defect that is not there. It now asks every repro again first. It also counts cures that refuse a check for a reason of their own, so the blind match is the number to use.
+- Findings that are not in the key were not checked for truth or weight.
 
 ## Run one
 
@@ -61,7 +87,7 @@ For the prompt of issue 1280, put the text of [the issue](https://github.com/Her
 bun trials/batch/match.ts <out.json> plain-1=<FINDINGS.md> ripper-1=<report.json> ...
 ```
 
-Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
+With `CHARGES=1` it takes what Ripper charged and never proved as well. Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
 
 ## How the rule is counted
 
