@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import subprocess as sp
 import sys
 import threading
@@ -63,7 +64,7 @@ def build_configs(suite: Path) -> dict[str, dict]:
             "src": lambda f: f.endswith(".go") and not f.endswith(GO_TEST_SUFFIX),
             "test": lambda f: f.endswith(GO_TEST_SUFFIX) or "/testdata/" in f,
             "run": lambda f: f.endswith(GO_TEST_SUFFIX),
-            "cmd": lambda fs: ["/usr/local/go/bin/go", "test", "-count=1", "-timeout", "80s", *sorted({"./" + os.path.dirname(f) for f in fs})],
+            "cmd": lambda fs: [shutil.which("go") or "go", "test", "-count=1", "-timeout", "80s", *sorted({"./" + os.path.dirname(f) for f in fs})],
             "env": {"GOPATH": f"{s}/gopath", "GOCACHE": f"{s}/gocache", "GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
             "fails": lambda o: GO_FAIL_RE.findall(o),
             "broken": lambda o: "[build failed]" in o or "[setup failed]" in o,
@@ -106,7 +107,7 @@ def run_tests(suite: Path, wt: Path, files: list[str], worker_id: int, cfg: dict
     env = {
         "HOME": str(home),
         "TMPDIR": str(home / "tmp"),
-        "PATH": "/root/.bun/bin:/opt/node22/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
         "CI": "1",
         "NO_COLOR": "1",
         **cfg["env"],
