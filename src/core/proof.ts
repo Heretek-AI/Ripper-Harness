@@ -12,7 +12,7 @@
 // repro that greps the source for a string instead of running it.
 import type { Bench, Receipt } from "./bench.ts"
 import { CODE, type Family, familyOf, lex } from "./lex.ts"
-import { blurred, type Echo, fire, type Probe, steady, strayFile } from "./probe.ts"
+import { blurred, type Echo, fire, type Probe, saidOnly, steady, strayFile } from "./probe.ts"
 import { compile, sameProgram } from "./program.ts"
 import type { Sealed } from "./seal.ts"
 import { veil } from "./veil.ts"
@@ -130,14 +130,26 @@ export async function prove(accusation: Accusation, original: string | undefined
       "The bug disappears when the file is only reformatted, so the repro inspects the text instead of running the code.",
     )
 
-  const same = await steady(first, async () => {
-    const [raw, mended] = [await trial(), await trial((text) => applyCure(text, cure))]
-    return raw.said(repro.bug) && !raw.said(repro.fixed) && mended.said(repro.fixed) && !mended.said(repro.bug)
-  })
+  const same = await steady(first, async () =>
+    tellsApart(repro, await trial(), await trial((text) => applyCure(text, cure))),
+  )
   if (!same) return ruled("flaky", "The same repro gave different answers on the same code when it was asked again.")
   return ruled(
     "proven",
     `Always printed "${repro.bug}" on the untouched code and "${repro.fixed}" once cured, in ${receipts.length} runs.`,
+  )
+}
+
+const tellsApart = ({ bug, fixed }: Repro, raw: Echo, mended: Echo): boolean =>
+  saidOnly(raw, bug, fixed) && saidOnly(mended, fixed, bug)
+
+/** Whether a proven repro still gives both of its answers. */
+export async function stillHolds({ file, repro, cure }: Accusation, raise: Raise): Promise<boolean> {
+  const raw = await fire(repro, () => raise())
+  return tellsApart(
+    repro,
+    raw,
+    await fire(repro, () => raise((path, text) => (path === file ? applyCure(text, cure) : text))),
   )
 }
 

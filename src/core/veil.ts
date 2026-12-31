@@ -71,7 +71,18 @@ function switchOf(comment: string): string {
   return checks.every((check) => /^[^\s]+$/.test(check)) ? kept + lead + named : kept
 }
 
-export function veil(path: string, text: string): Veiled {
+/** What each file came to last time. Every bench asks for all of them, and a long one takes half a second. */
+const seen = new Map<string, { text: string; veiled: Veiled }>()
+
+export function veil(path: string, text: string): Readonly<Veiled> {
+  const last = seen.get(path)
+  if (last?.text === text) return last.veiled
+  const veiled = drawn(path, text)
+  seen.set(path, { text, veiled })
+  return veiled
+}
+
+function drawn(path: string, text: string): Veiled {
   const family = familyOf(path)
   if (!family) return { text, withheld: [] }
   let { comments } = lex(text, family)

@@ -38,7 +38,7 @@ export interface Finding {
   state: "accused" | "on-trial" | "proven" | "disputed" | "dismissed"
   ruling?: Ruling
   reason?: string
-  /** Not tried, because enough was shown around it already. */
+  /** Not tried, because enough was shown in the same lines already. */
   aside?: true
   /** The finding that this one repeats. */
   sameAs?: string

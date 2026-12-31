@@ -34,7 +34,7 @@ An instruction competes with the story. So every rule below is something the har
 4. **Confront.** The comments, tests and documents come back as numbered statements, to be disproved one at a time by a reader who works on blinded code.
 5. **Oaths.** `src/core/promises.ts` gathers sentences from documents, agent instructions and test names. What the project orders its agents to do or leave is all tried, up to `orders`. From the rest a `clerk` picks what the code could break, by number, so no model can put words in the project's mouth. The clerk is not asked about orders because an order that nothing enforces reads like advice: on the trial's old code it passed over the very ones that were broken. Documents and test names get equal shares of what may be picked, because test names are often the most numerous and somebody has already tried those. Each `oathbreaker` seat gets a sheaf of promises on blinded code and must either cite the exact line that enforces each or charge the code.
 6. **Doors.** `src/core/doors.ts` finds entry points (tools, commands, routes, hooks) and compares peers registered the same way to flag habits that one door lacks. Each `gatekeeper` seat gets a group of doors on blinded code and must answer who may use each, in what state, on whose resources, and what caller claims are trusted without a check.
-7. **Prove.** Every accusation goes to a prosecutor of its own, who has not read the lot and has to show it with a repro. `src/core/proof.ts` runs that repro and decides. The first trial with a real model is why this is a separate seat: readers who had to prove what they found stopped reading.
+7. **Prove.** Every accusation goes to a prosecutor of its own, who has not read the lot and has to show it with a repro. `src/core/proof.ts` runs that repro and decides. The first trial with a real model is why this is a separate seat: readers who had to prove what they found stopped reading. `src/flow/calendar.ts` puts the charges in order: one from every place in the code, then a second one from every place that has more. What probably repeats a proven defect goes last, and `place` limits how many are shown in the same lines.
 8. **Judge.** An arbiter sees a location, a command and what it printed. It does not see who accused, or why. It can call the behaviour a defect, deliberate or unreachable. It cannot remove a proven finding, only mark it `disputed`.
 9. **Reckon.** The planted defects are counted by kind, and the verdict follows from the count.
 
@@ -64,7 +64,11 @@ An accusation is thrown out unless all of this holds. A prosecutor is told what 
 
 Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew, and everywhere else only the spacing changes. A repro that searches the text and ignores spaces could still get through, in JavaScript and TypeScript too if the code it looks for comes out as it was.
 
-Two accusations are the same defect when the cure of the earlier one also satisfies the repro of the later one. The other way round proves nothing, because the later cure may mend more. So every accusation gets a trial first, unless its cure is the same change.
+Two accusations are the same defect when each cure also satisfies the repro of the other, and they are at most 40 lines apart. One way is not enough: a cure that refuses everybody mends whatever else is wrong behind that door. In recorded runs on `fa59b71`, one such cure had swallowed defects thousands of lines away. So every accusation gets a trial, unless its cure is the same change.
+
+Whether the cure of an untried accusation satisfies a repro already proven in the same lines costs no model, only a run. When it does, the accusation is probably a repeat: of 56 such accusations in two recorded runs, 47 were. The other 9 were defects of their own, so it is tried last and not dropped.
+
+Many commands run at once during the trials, and then everything takes long. So a repro that looks at a clock is asked once more at the end, when nothing else runs.
 
 ### Memory
 
