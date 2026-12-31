@@ -20,6 +20,7 @@ TS_SRC_RE = re.compile(r"\.tsx?$")
 HONO_FAIL_RE = re.compile(r"^[ \t]*(?:FAIL|×)[ \t]+([^\n]+)", re.M)
 PY_FAIL_RE = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
 GO_FAIL_RE = re.compile(r"^[ \t]*--- FAIL: (\S+)", re.M)
+GO_PANIC_RE = re.compile(r"^panic: ", re.M)
 
 
 def strip_duration(text: str) -> str:
@@ -66,6 +67,7 @@ def build_configs(suite: Path) -> dict[str, dict]:
             "env": {"GOPATH": f"{s}/gopath", "GOCACHE": f"{s}/gocache", "GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
             "fails": lambda o: GO_FAIL_RE.findall(o),
             "broken": lambda o: "[build failed]" in o or "[setup failed]" in o,
+            "cut": lambda o: GO_PANIC_RE.search(o) is not None,
         },
     }
 
@@ -124,6 +126,7 @@ def run_tests(suite: Path, wt: Path, files: list[str], worker_id: int, cfg: dict
     return {
         "code": proc.returncode,
         "broken": bool(cfg["broken"](output)),
+        "cut": "cut" in cfg and cfg["cut"](output),
         "fails": sorted(set(cfg["fails"](output))),
         "tail": output[-400:] if proc.returncode else "",
     }
@@ -132,6 +135,11 @@ def run_tests(suite: Path, wt: Path, files: list[str], worker_id: int, cfg: dict
 def apply_patch(repo: Path, wt: Path, commit: str, paths: list[str]) -> bool:
     diff = git_run(repo, "diff", "--binary", f"{commit}~", commit, "--", *paths).stdout
     return not diff or git_run(wt, "apply", "--3way", "--whitespace=nowarn", inp=diff).returncode == 0
+
+
+def finished(run: dict) -> bool:
+    """Whether the run got to its end. Otherwise, a test that is not among the failures may never have run."""
+    return run["code"] == 0 or (run["code"] == 1 and bool(run["fails"]) and not run["cut"])
 
 
 def evaluate_commit(suite: Path, repo: Path, wt: Path, item: dict, worker_id: int, cfg: dict) -> dict:
@@ -156,6 +164,8 @@ def evaluate_commit(suite: Path, repo: Path, wt: Path, item: dict, worker_id: in
         return {**result, "why": "timeout"}
     if after["broken"]:
         return {**result, "why": "does not load with the fix"}
+    if not finished(after):
+        return {**result, "why": "breaks off with the fix"}
     if before["broken"]:
         return {**result, "why": "test needs new code"}
 
@@ -218,8 +228,9 @@ def main() -> None:
             result = evaluate_commit(suite, repo, wt, item, worker_id, cfg)
             with lock:
                 done[item["h"]] = {**result, "s": item["s"], "d": item["d"], "src": item["src"], "tst": item["tst"]}
-                with out_path.open("w", encoding="utf-8") as fh:
-                    json.dump(done, fh, indent=0)
+                fresh = out_path.with_suffix(".new")
+                fresh.write_text(json.dumps(done, indent=0), encoding="utf-8")
+                os.replace(fresh, out_path)
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(workers)]
     for t in threads:

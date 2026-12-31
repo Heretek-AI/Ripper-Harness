@@ -15,7 +15,8 @@ The cause in short: most missed defects are checks that nobody wrote. Ripper's r
 | Batch tools and results | [pull request 3](https://github.com/Heretek-AI/Ripper-Harness/pull/3), `trials/batch` | done; `later-fixes.py` was rewritten since its lists were made and has not been run again | `bun run check`, then a run with a limit of $0.10 |
 | New reviewers | `main`, from pull request 4 | merged, and three audits have run with a real model | [results](../trials/batch/README.md) |
 | All runs of the first batch | [results](../trials/batch/README.md) | done: Ripper 7 of 16 over three runs, plain OpenCode 6, prompt of issue 1280 5 | match the findings to `key.ts` again, blind |
-| Hidden bugs for the second batch | not public, see below | OpenCode, Hono and teamwork done; Agents SDK 58 of 132; Crush not started | run `later-fixes.py` again and compare |
+| Repair of the order of trials | [pull request 5](https://github.com/Heretek-AI/Ripper-Harness/pull/5), a draft | the first batch is being asked again with it, on the recorded answers | [results](../trials/batch/README.md), once they are in |
+| Hidden bugs for the second batch | not public, see below | OpenCode, Hono and teamwork done; Agents SDK 58 of 132; Crush not started | run `later-fixes.py` again for Hono, Agents SDK and Crush, and the scripts named in [its notes](../trials/batch/README.md#hidden-bugs-from-later-fixes) for OpenCode, then compare |
 | Defects still open in opencode-teamwork-v2 | [issue 1436](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1436) | seven items added today, 42 in all, nobody has started on it | each item says how it was checked |
 
 The findings of the runs, Ripper's reports, the blind matches, and the lists of hidden bugs (encrypted) are in the project's shared folder under `batch-1`. The thread that ran the batch holds the passphrase. Without it, the lists can be made again from the public histories.

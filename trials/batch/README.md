@@ -67,7 +67,7 @@ export LLM_URL=https://your-endpoint/v1 LLM_KEY=... OCLI=/path/with/opencode-cli
 trials/batch/run.sh <repo> trials/batch/plain.md <out> opencode-go/muse-ember-1.1 max 2 90
 ```
 
-The last two numbers are the limit in dollars and in minutes. `<repo>` needs its dependencies installed, no remote, and only its own history. The sandbox has no network. Its only way out is a socket to [`tap.ts`](tap.ts), which sets model and effort, holds the key, writes `ledger.tsv` (id, session, status, milliseconds, prompt, completion, dollars, cached, reasoning) and stops at the limit. Findings land in `<out>/FINDINGS.md`.
+The last two numbers are the limit in dollars and in minutes. `<repo>` needs its dependencies installed, no remote, and only its own history. The sandbox has no network and can write to `<out>/box` and a `/tmp` of its own. Its only way out is a socket to [`tap.ts`](tap.ts), which sets model and effort, holds the key, writes `ledger.tsv` (id, session, status, milliseconds, prompt, completion, dollars, cached, reasoning) and stops at the limit. An answer that breaks off before it says what it used is in the ledger as `cut`, at the price of what was sent. Findings land in `<out>/box/FINDINGS.md`.
 
 [`ripper.sh`](ripper.sh) does the same for an audit by Ripper. Ripper has a sandbox of its own for commands that a model writes, so only the recording is added:
 
@@ -77,7 +77,7 @@ trials/batch/ripper.sh <ripper checkout> <repo> <out> opencode-go/muse-ember-1.1
 
 The numbers are the limit in dollars and a free port. In place of `""` goes a file with more settings, for example `{"forewarn": false}`, or `{"seats": {"arbiter": "router/opencode-go/deepseek-v4.1-flash"}}` for a mix of models.
 
-An audit takes thousands of requests. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again.
+An audit takes thousands of requests. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again, as long as model, effort and tools are the same. Recordings from before 2026-12-31 do not say what theirs were. Set `REPLAY_OLD=1` for those, after looking it up: all of the first batch used Muse Ember 1.1 at `max`.
 
 For the prompt of issue 1280, put the text of [the issue](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1280) in front of [`p1280.md`](p1280.md). Two of these at a time are enough for four cores.
 
@@ -111,6 +111,8 @@ That last number flatters Ripper. [`prove-part.ts`](prove-part.ts) then tries on
 | Crush | `b9372cdf5` | 124 | 0 | |
 | opencode-teamwork-v2 | `1620ade` | by hand | | 13 |
 
-Each was tried once. Repeat them before freezing a list, because a flaky test can look like a bug.
+Each was tried once. Repeat them before freezing a list, because a flaky test can look like a bug. Move `try-<project>.json` away first and compare the two files afterwards. With the old file in place, everything in it is skipped.
 
-The lists are not in this repository, and nobody who works on Ripper's reviewers should make or open them. To make one, set `SUITE` to a directory with a bare clone in `git/<project>` and the dependencies of the old version in place (`venv-agents`, `hono-base/node_modules`, or `gopath`), then run `python3 later-fixes.py hono 2 300`. It continues where it stopped.
+The script knows Hono, the Agents SDK and Crush. OpenCode's list came from two scripts of its own that go by the same steps, `build_key.py` and `try_key.py`. They are in the project's shared folder under `batch-plan/key-opencode-core`, not here.
+
+The lists are not in this repository, and nobody who works on Ripper's reviewers should make or open them. To make one, set `SUITE` to a directory with a bare clone in `git/<project>` and the dependencies of the old version in place (`venv-agents`, `hono-base/node_modules`, or `gopath`), then run `python3 trials/batch/later-fixes.py hono 2 300` from the root of this repository. The numbers are workers and seconds. It continues where it stopped.

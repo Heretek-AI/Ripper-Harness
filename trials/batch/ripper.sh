@@ -6,6 +6,7 @@ set -u
 RIPPER=$(realpath "$1") REPO=$2 OUT=$(realpath -m "$3") MODEL=$4 EFFORT=$5 CAP=$6 PORT=$7 MORE=${8:-}
 shift $(($# < 8 ? $# : 8))
 HERE=$(dirname "$(realpath "$0")")
+source "$HERE/tap.sh"
 if [[ -e "$OUT/start" ]]; then echo "already there: $OUT"; exit 1; fi
 mkdir -p "$OUT"/{tap,config/ripper,state}
 cp -a "$REPO" "$OUT/repo"
@@ -23,13 +24,9 @@ const settings = {
 }
 console.log(JSON.stringify(settings, null, 2))' > "$OUT/config/ripper/config.json"
 # Ripper stops by itself at the cap. The tap allows a little more, so that a stop is Ripper's own and leaves a report.
-bun "$HERE/tap.ts" "$OUT/tap" "$PORT" asked - "$(bun -e "console.log($CAP * 1.2)")" > "$OUT/tap.log" 2>&1 & TAP=$!
-unset LLM_KEY
-sleep 1
+start_tap "$PORT" asked - "$(bun -e "console.log($CAP * 1.2)")"
 date +%s > "$OUT/start"
 (cd "$OUT/repo" && XDG_CONFIG_HOME="$OUT/config" XDG_STATE_HOME="$OUT/state" RIPPER_VERBOSE=1 \
-  bun "$RIPPER/src/cli.ts" audit "$@" --json > "$OUT/report.json" 2> "$OUT/err.log")
-echo $? > "$OUT/exit"
+  exec bun "$RIPPER/src/cli.ts" audit "$@" --json > "$OUT/report.json" 2> "$OUT/err.log") &
+finish $!
 date +%s > "$OUT/end"
-sleep 1
-kill $TAP

@@ -26,6 +26,8 @@ interface Entry {
   id: string
   run: string
   text: string
+  /** Stands for what the judges were asked: brief, key, models and length. */
+  asked?: string
   /** One for each judge, and null from one who gave no answer that could be read. */
   rulings: (Ruling | null)[]
 }
@@ -96,6 +98,8 @@ ${known.join("\n\n")}
 
 Answer with JSON alone: {"why": "one sentence", "matches": [{"id": "...", "degree": "whole" or "part"}]}, with an empty list for no match.`
 
+const ASKED = Bun.hash(JSON.stringify([BRIEF, JUDGES.map(({ model }) => model), LONGEST])).toString(36)
+
 let dollars = 0
 
 async function rule({ model, price }: Judge, text: string, tries = 4): Promise<Ruling | null> {
@@ -137,11 +141,13 @@ for (const run of runs) {
   const own = await findingsIn(run.slice(at + 1))
   console.log(`${run.slice(0, at)}: ${own.length} findings`)
   for (const text of own)
-    pool.push({ id: Bun.hash(text).toString(36).slice(0, 7), run: run.slice(0, at), text, rulings: [] })
+    pool.push({ id: Bun.hash(text).toString(36).slice(0, 7), run: run.slice(0, at), text, asked: ASKED, rulings: [] })
 }
 
-// What an interrupted run had settled is kept.
+// What an interrupted run had settled is kept, if the question is still the same.
 const before: Entry[] = (await Bun.file(out).exists()) ? await Bun.file(out).json() : []
+if (before.some(({ asked }) => asked !== ASKED))
+  throw new Error(`${out} holds answers to another key, brief or pair of judges. Name a new file.`)
 const settled = new Map(before.filter((e) => e.rulings.length > 0 && !e.rulings.includes(null)).map((e) => [e.id, e]))
 for (const entry of pool) entry.rulings = settled.get(entry.id)?.rulings ?? []
 
@@ -162,6 +168,6 @@ await Bun.write(out, JSON.stringify(pool, null, 2))
 const unsure = pool
   .filter(({ rulings: [a, b] }) => a === null || b === null || KEY.some(({ id }) => a?.[id] !== b?.[id]))
   .sort((a, b) => a.id.localeCompare(b.id))
-console.log(`${pool.length} findings, the judges differ on ${unsure.length}, $${dollars.toFixed(3)}`)
+console.log(`${pool.length} findings, the judges differ on ${unsure.length}, $${dollars.toFixed(3)} this time`)
 for (const { id, text, rulings } of unsure)
   console.log(`${id}  ${text.split("\n")[0]?.slice(0, 110)}\n    ${JSON.stringify(rulings)}`)

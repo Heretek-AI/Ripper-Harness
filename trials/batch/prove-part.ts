@@ -47,11 +47,14 @@ const files = [...new Set(report.findings.map((f) => f.accusation.file))]
 const themes = await cutLots(tree, files, settings.lot * THEME_LOTS)
 const themeOf = ({ accusation: { file, lines } }: AuditReport["findings"][number]) =>
   themes.find((theme) => theme.files.some((f) => f.path === file && lines[0] >= f.from && lines[0] < f.from + f.lines))
-    ?.id
+    ?.id ?? file
 const given = report.findings.filter((f) => ids.includes(f.id))
 if (given.length < new Set(ids).size) throw new Error("The report does not have all of these charges.")
 const wanted = new Set(given.map(themeOf))
 const findings = mode === "only" ? given : report.findings.filter((f) => wanted.has(themeOf(f)))
+const tried = findings.filter(({ state }) => state !== "accused")
+if (tried.length > 0)
+  throw new Error(`Some of these have been tried, and it would be done again: ${tried.map((f) => f.id).join(" ")}`)
 for (const finding of findings) finding.aside = undefined
 console.log(`${findings.length} charges from ${wanted.size} of ${themes.length} themes`)
 
