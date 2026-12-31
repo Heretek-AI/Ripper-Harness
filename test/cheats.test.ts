@@ -484,3 +484,88 @@ test("suite grading is forward-only, enforces project splits, and catches contam
   expect(badIntent.statements[0]?.ok).toBe(false)
   expect(badIntent.plantedBreaks[0]?.ok).toBe(false)
 }, 15_000)
+
+test("unused or voided identity parameters and diff-removed checks become gatekeeper questions, never auto-findings", async () => {
+  const { compared } = await import("../src/core/doors.ts")
+  const { removedChecksIn } = await import("../src/core/diff.ts")
+  const { survey } = await import("../src/core/tree.ts")
+  const { doorErrands } = await import("../src/flow/duties.ts")
+  const { audit } = await import("../src/flow/audit.ts")
+
+  // PR 1384 pattern: voided callCtx, unused callCtx, and a peer whose callCtx was deleted by a linter cleanup.
+  const toolsSrc = [
+    `const tools = []`,
+    `tools.register({ name: "approve", execute(args: string, callCtx: CallContext) { void callCtx; return args } })`,
+    `tools.register({ name: "verdict", execute(args: string, callCtx: CallContext) { return args } })`,
+    `tools.register({ name: "inspect", execute(args: string, callCtx: CallContext) { return callCtx.actor + args } })`,
+    `tools.register({ name: "cleaned", execute(args: string) { return args } })`,
+    "",
+  ].join("\n")
+  const jsDoors = compared(doorsIn("src/tools.ts", toolsSrc))
+  const approve = jsDoors.find((d) => d.name === "approve")!
+  const verdict = jsDoors.find((d) => d.name === "verdict")!
+  const inspect = jsDoors.find((d) => d.name === "inspect")!
+  const cleaned = jsDoors.find((d) => d.name === "cleaned")!
+  expect(approve.ignored).toContainEqual({ param: "callCtx", kind: "voided" })
+  expect(approve.habits).not.toContain("uses the second argument of `execute`")
+  expect(verdict.ignored).toContainEqual({ param: "callCtx", kind: "unused" })
+  expect(inspect.ignored).toEqual([])
+  expect(inspect.habits).toContain("uses the second argument of `execute`")
+  expect(cleaned.ignored).toContainEqual({ param: "callCtx", kind: "missing-peer-param", peers: 3, of: 4 })
+
+  // Python and Go handlers also flag unused/blanked identity params.
+  const pySrc = `@app.route("/approve")\ndef approve(req, session: Session):\n    return "ok"\n`
+  expect(doorsIn("src/app.py", pySrc)[0]?.ignored).toEqual([
+    { param: "req", kind: "unused" },
+    { param: "session", kind: "unused" },
+  ])
+  const goSrc = `package srv\nfunc handleApprove(ctx context.Context, id string) {\n\t_ = ctx\n\tprintln(id)\n}\nfunc wire(mux *Mux) {\n\tmux.HandleFunc("/approve", handleApprove)\n}\n`
+  expect(doorsIn("src/srv.go", goSrc)[0]?.ignored).toEqual([{ param: "ctx", kind: "voided" }])
+
+  // Unified diff removing a refusal, a check call, and an identity param (while ignoring a re-indented refusal).
+  const diff = [
+    "diff --git a/src/tools.ts b/src/tools.ts",
+    "--- a/src/tools.ts",
+    "+++ b/src/tools.ts",
+    "@@ -1,10 +1,5 @@",
+    "-export function approve(args: string, callCtx: CallContext) {",
+    "+export function approve(args: string) {",
+    "-  if (!callCtx.isAdmin) throw new Error('denied')",
+    "-  requireKeeper(callCtx)",
+    "-  if (!args) return ''",
+    "+    if (!args) return ''",
+    "   return args",
+    " }",
+    "",
+  ].join("\n")
+  const removed = removedChecksIn(diff)
+  expect(removed.map((r) => r.kind).sort((a, b) => a.localeCompare(b))).toEqual([
+    "check-call",
+    "identity-param",
+    "refusal",
+  ])
+  expect(removed.some((r) => r.removed.includes("if (!args)"))).toBe(false)
+
+  // Both lists reach the gatekeeper as numbered Duty questions and never become auto-findings.
+  const briefs: string[] = []
+  await using s = await stand({
+    gatekeeper: function* (brief) {
+      briefs.push(brief)
+      const nums = [...brief.matchAll(/^ *(\d+)\. /gm)].map((m) => Number(m[1]))
+      yield {
+        calls: nums.map((number) => ({ name: "answer", input: { number, ruling: "moot", why: "Checked." } })),
+      }
+      yield { calls: [{ name: "rest", input: { summary: "Done." } }] }
+    },
+  })
+  await s.write("src/tools.ts", toolsSrc)
+  Object.assign(s.settings, { parallel: 1, salt: 0 })
+  const errands = await doorErrands(s, await survey(s.root), ["src/tools.ts"], 20, diff)
+  expect(errands.errands.some((e) => e.seat.startsWith("R"))).toBe(true)
+  const report = await audit(s, { scope: ["src/tools.ts"], seats: ["gatekeeper"], diff })
+  const allBriefs = briefs.join("\n")
+  expect(allBriefs).toContain("discards it (`void callCtx`)")
+  expect(allBriefs).toContain("removed in this diff")
+  expect(allBriefs).toContain("requireKeeper(callCtx)")
+  expect(report.findings).toHaveLength(0)
+})

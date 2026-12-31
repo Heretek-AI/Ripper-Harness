@@ -6,6 +6,7 @@ import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
 import type { Lot } from "../core/lots.ts"
 import type { DefectKind } from "../core/mutate.ts"
+import type { RankedPlace } from "../core/places.ts"
 import type { Probe } from "../core/probe.ts"
 import type { Charge, Ruling } from "../core/proof.ts"
 import type { Sealed } from "../core/seal.ts"
@@ -33,7 +34,7 @@ export interface Finding {
   accusation: Charge
   by: string
   role: SeatName
-  /** A promise of the project's own that this breaks. For whoever reads the report: no judge is shown it. */
+  /** A promise of the project's own that this breaks. Shown to the arbiter as an unverified claim, and to the user if disputed. */
   breaks?: { text: string; file: string; line: number }
   state: "accused" | "on-trial" | "proven" | "disputed" | "dismissed"
   ruling?: Ruling
@@ -154,6 +155,7 @@ export type Event =
   | { type: "answer"; statements: Statement[] }
   | { type: "usage"; usage: Usage; model: string }
   | { type: "note"; tone: "plain" | "good" | "warn" | "bad"; text: string }
+  | { type: "places"; places: RankedPlace[]; findings: Finding[]; total: number; reportPath: string }
   | { type: "reckoning"; reckoning: Reckoning }
 
 export type Emit = (event: Event) => void

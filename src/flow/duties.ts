@@ -5,7 +5,9 @@
 // holds a list cannot rest before every item on it has the line that enforces it, or a charge.
 import { join } from "node:path"
 import { type Bench, inBatches } from "../core/bench.ts"
-import { compared, type Door, doorsIn } from "../core/doors.ts"
+import { type RemovedCheck, removedChecksIn } from "../core/diff.ts"
+import { compared, type Door, doorsIn, type IgnoredParam } from "../core/doors.ts"
+import { Ledger, matchesPromiseDecree } from "../core/ledger.ts"
 import { CODE, familyOf, lex } from "../core/lex.ts"
 import { type Piece, piecesOf } from "../core/outline.ts"
 import { type Promised, promisesOf, weightOf } from "../core/promises.ts"
@@ -120,7 +122,10 @@ const oathBrief = (duties: Duty[]): string => {
  * so nobody can put words into the project's mouth.
  */
 export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[]): Promise<Errands> {
-  const all = await promisesOf(tree, (path) => scope.includes(path))
+  const settledCodeDecrees = (await Ledger.open(ctx.root)).decrees().filter((d) => d.resolution?.side === "code")
+  const all = (await promisesOf(tree, (path) => scope.includes(path))).filter(
+    (said) => !settledCodeDecrees.some((decree) => matchesPromiseDecree(decree, said)),
+  )
   const { orders, claims } = promisesIn(all, tree, scope)
   const mostOrders = ctx.settings.orders
   const { picked, left } = await pickedFrom(claims, ctx, tree, scope)
@@ -319,23 +324,80 @@ const QUESTIONS = [
   "What does it believe because the caller says so? Name the line that checks it.",
 ]
 
-/** Every way in, three to a seat. The ones that differ from their own kind come first. */
-export async function doorErrands(ctx: RunContext, tree: Tree, scope: string[], most: number): Promise<Errands> {
+const DIFF_CHECKS_EACH = 6
+
+function ignoredParamQuestion(item: IgnoredParam): string {
+  if (item.kind === "voided") {
+    return `It receives \`${item.param}\` and discards it (\`void ${item.param}\`). Name the line that checks the caller or charge the code.`
+  }
+  if (item.kind === "missing-peer-param") {
+    return `${item.peers} of ${item.of} sibling entry points receive \`${item.param}\`, and this one does not. Name the line that checks the caller or charge the code.`
+  }
+  return `It receives \`${item.param}\` and never uses it. Name the line that checks the caller or charge the code.`
+}
+
+function removedCheckQuestion(check: RemovedCheck): string {
+  if (check.kind === "refusal") {
+    return `A refusal (\`${check.removed}\`) was removed near ${check.file}:${check.headLine}. Name the line that still enforces it or charge the code.`
+  }
+  if (check.kind === "check-call") {
+    return `A check call (\`${check.removed}\`) was removed near ${check.file}:${check.headLine}. Name the line that still enforces it or charge the code.`
+  }
+  return `Identity parameter \`${check.removed}\` was removed near ${check.file}:${check.headLine}. Name the line that still checks the caller or charge the code.`
+}
+
+function diffCheckErrands(diff: string, inScope: ReadonlySet<string>): Errand[] {
+  const checks = removedChecksIn(diff).filter((c) => inScope.has(c.file))
+  if (checks.length === 0) return []
+  return chunks(checks, DIFF_CHECKS_EACH).map((group, i): Errand => {
+    const duties = group.map(
+      (check): Duty => ({
+        kind: "door",
+        text: removedCheckQuestion(check),
+        file: check.file,
+        line: check.headLine,
+        under: `diff:${check.file}:${check.headLine}`,
+        ruling: "open",
+      }),
+    )
+    return {
+      seat: `R${String(i + 1).padStart(2, "0")} gatekeeper`,
+      role: "gatekeeper",
+      duties,
+      brief: (asked) => {
+        const rows = asked.map((d, n) => `   ${n + 1}. ${d.text}`).join("\n")
+        return `Checks or identity parameters removed in this diff (settle each by citing an enforcing line or charging the code):\n${rows}`
+      },
+      planted: [],
+    }
+  })
+}
+
+const doorPriority = (door: Door): number => Number(door.ignored.length > 0) * 2 + Number(door.lacks.length > 0)
+
+/** Every way in, three to a seat, plus any checks/params removed in `diff`. Odd or identity-dropping doors come first. */
+export async function doorErrands(
+  ctx: RunContext,
+  tree: Tree,
+  scope: string[],
+  most: number,
+  diff?: string,
+): Promise<Errands> {
   const read = (path: string) => Bun.file(join(tree.root, path)).text()
   const inScope = new Set(scope)
   const all: Door[] = []
   for (const path of pathsOf(tree, "source")) all.push(...doorsIn(path, await read(path)))
   const doors = compared(all).filter((door) => inScope.has(door.path))
   const first = doors
-    .toSorted((a, b) => Number(b.lacks.length > 0) - Number(a.lacks.length > 0))
+    .toSorted((a, b) => doorPriority(b) - doorPriority(a))
     .slice(0, most)
     .sort((a, b) => a.path.localeCompare(b.path) || a.lines[0] - b.lines[0])
   const pieces = new Map<string, Piece[]>()
   const errands: Errand[] = []
   for (const [i, group] of chunks(first, DOORS_EACH).entries()) {
     const seat = `D${String(i + 1).padStart(2, "0")} gatekeeper`
-    const duties = group.flatMap((door) =>
-      QUESTIONS.map(
+    const duties = group.flatMap((door) => [
+      ...QUESTIONS.map(
         (question): Duty => ({
           kind: "door",
           text: question,
@@ -345,7 +407,17 @@ export async function doorErrands(ctx: RunContext, tree: Tree, scope: string[], 
           ruling: "open",
         }),
       ),
-    )
+      ...door.ignored.map(
+        (item): Duty => ({
+          kind: "door",
+          text: ignoredParamQuestion(item),
+          file: door.path,
+          line: door.lines[0],
+          under: door.name,
+          ruling: "open",
+        }),
+      ),
+    ])
     const beds: Bed[] = []
     for (const door of group) {
       if (!pieces.has(door.path)) pieces.set(door.path, piecesOf(door.path, await read(door.path), ctx.settings.lot))
@@ -356,19 +428,25 @@ export async function doorErrands(ctx: RunContext, tree: Tree, scope: string[], 
     ])
     errands.push({ seat, role: "gatekeeper", duties, brief: (asked) => briefOf(group, asked), planted })
   }
+  if (diff) errands.push(...diffCheckErrands(diff, inScope))
   return { errands, left: doors.length - first.length }
 }
 
 function briefOf(doors: Door[], duties: Duty[]): string {
   const numbered = duties.map((duty, i) => ({ ...duty, words: `   ${i + 1}. ${duty.text}` }))
-  const described = doors.flatMap(({ name, family, path, lines, lacks }) => {
+  const described = doors.flatMap(({ name, family, path, lines, lacks, ignored }) => {
     const asked = numbered.filter((d) => d.file === path && d.line === lines[0] && d.under === name)
     if (asked.length === 0) return []
     const odd = lacks
       .slice(0, 3)
       .map(({ habit, peers, of }) => `   Of the ${of} hung like this, ${peers} do this and it does not: ${habit}.`)
+    const dropped = ignored.map((item) =>
+      item.kind === "missing-peer-param"
+        ? `   Of ${item.of} peers, ${item.peers} receive \`${item.param}\`, and this handler omits it.`
+        : `   This handler receives \`${item.param}\` (${item.kind}) without using it.`,
+    )
     const place = `\`${name}\`, hung with ${family} at ${path}:${lines.join("-")}`
-    return [place, ...odd, ...asked.map((d) => d.words)].join("\n")
+    return [place, ...odd, ...dropped, ...asked.map((d) => d.words)].join("\n")
   })
   return `Doors:\n${described.join("\n\n")}`
 }

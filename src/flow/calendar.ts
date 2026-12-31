@@ -3,42 +3,69 @@
 // There are always more charges than anybody wants to pay for, and many say the same about the same few lines. So the
 // lines that nothing has been shown about come first, wherever they are.
 import { cutLots } from "../core/lots.ts"
+import { clusterPlaces, PLACE_GAP, type Placed, type RankedPlace, rankClusters, rankPlaces } from "../core/places.ts"
 import type { Tree } from "../core/tree.ts"
 import { inTurn } from "../core/turns.ts"
 import type { Finding } from "./events.ts"
 
-/** The charges that share lines with each other, directly or through others. */
-export function placesOf(findings: Finding[]): Finding[][] {
-  const places: { file: string; end: number; own: Finding[] }[] = []
-  const start = ({ accusation }: Finding) => accusation.lines[0]
-  for (const finding of findings.toSorted((a, b) => start(a) - start(b))) {
-    const { file, lines } = finding.accusation
-    const place = places.findLast((one) => one.file === file)
-    if (place && lines[0] <= place.end) {
-      place.own.push(finding)
-      place.end = Math.max(place.end, lines[1])
-    } else places.push({ file, end: lines[1], own: [finding] })
-  }
-  return places.map(({ own }) => own)
+interface PlacedFinding extends Placed {
+  finding: Finding
+}
+
+const toPlaced = (finding: Finding): PlacedFinding => ({
+  id: finding.id,
+  file: finding.accusation.file,
+  lines: finding.accusation.lines,
+  role: finding.role,
+  by: finding.by,
+  state: finding.state,
+  finding,
+})
+
+/** Charges grouped into places (overlapping or within 10 lines), ranked by independent reviewer agreement. */
+export function placesOf(findings: Finding[], gap = PLACE_GAP): Finding[][] {
+  return rankClusters(clusterPlaces(findings.map(toPlaced), gap), "agreement").map((cluster) =>
+    cluster.items.map((item) => item.finding),
+  )
+}
+
+/** Ranked places for reporting, top-10 display, and arbitration priority. */
+export function rankedPlacesOf(findings: Finding[], gap = PLACE_GAP): RankedPlace[] {
+  return rankPlaces(findings.map(toPlaced), { gap, by: "agreement" })
 }
 
 const taking = <K>(findings: Finding[], by: (finding: Finding) => K): Finding[][] => [
   ...Map.groupBy(findings, by).values(),
 ]
 
+const tierOf = (place: Finding[]): string =>
+  `${new Set(place.map((f) => f.role)).size}:${new Set(place.map((f) => f.by)).size}`
+
 /**
- * One charge from every place, then a second one from every place that has more, and so on. In a round every part of
- * the project gets its turn, and so does every kind of seat, or the loudest corner would use up the budget.
+ * One charge from every place, then a second one from every place that has more, and so on.
+ * Places with higher independent reviewer agreement run before lower-agreement ones so a capped
+ * run tries the strongest leads first; within each tier, themes and seat roles take turns fairly.
  */
 export async function inOrder(tree: Tree, places: Finding[][], lot: number): Promise<Finding[]> {
   const themeOf = await themesOf(tree, places.flat(), lot)
-  const rounds: Finding[][] = []
-  for (const place of places)
+  const rounds: { finding: Finding; tier: string }[][] = []
+  for (const place of places) {
+    const tier = tierOf(place)
     for (const [i, finding] of inTurn(taking(place, (f) => f.role)).entries()) {
       rounds[i] ??= []
-      rounds[i].push(finding)
+      rounds[i].push({ finding, tier })
     }
-  return rounds.flatMap((round) => inTurn(taking(round, themeOf).map((own) => inTurn(taking(own, (f) => f.role)))))
+  }
+  return rounds.flatMap((round) =>
+    [...Map.groupBy(round, (entry) => entry.tier).values()].flatMap((group) =>
+      inTurn(
+        taking(
+          group.map((entry) => entry.finding),
+          themeOf,
+        ).map((own) => inTurn(taking(own, (f) => f.role))),
+      ),
+    ),
+  )
 }
 
 /** What a theme holds, in lots. */

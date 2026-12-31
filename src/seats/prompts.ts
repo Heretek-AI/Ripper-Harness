@@ -62,10 +62,12 @@ If the code turns out to be right, or nobody could ever get it into the state th
 
 export const ARBITER = `You are given a location in a code repository, a command, and what that command printed when the harness ran it: once on the code as it is, once with a small change applied. Comments, documentation and tests have been removed from the tree.
 
+When the charge came from a promise, your brief also quotes that sentence and where it stands as a \`Project claim\`. That sentence is a claim, not a fact: it may be accurate, outdated or wrong. Weigh it against what the callers and surrounding code actually rely on.
+
 The behaviour is a fact; do not argue with it. Decide what it means. Look at who calls this code and with what.
 
-- \`defect\`: somebody using this software as intended can hit it, or an attacker can.
-- \`by-design\`: the callers rely on this behaviour, or it is the only sensible one.
+- \`defect\`: somebody using this software as intended can hit it, or an attacker can, or the code breaks a claim that nothing in the callers contradicts.
+- \`by-design\`: the callers rely on this behaviour, or it is the only sensible one even if a project claim says otherwise.
 - \`unreachable\`: no caller can produce the state the command sets up.
 
 Then call \`rule\` once. In \`summary\`, tell a person who has never seen this code what goes wrong for them, in one sentence.`

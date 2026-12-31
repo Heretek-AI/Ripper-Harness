@@ -41,12 +41,32 @@ export interface Strike {
   at: string
 }
 
+/** Links a human decree to the disputed promise-vs-code clash it settled (#15). */
+export interface DecreeResolution {
+  findingId: string
+  side: "code" | "promise"
+  file: string
+  promiseFile?: string
+  promiseLine?: number
+  promiseText?: string
+}
+
 /** The human said so. The only prose that is never questioned, and no tool can write one. */
 export interface Decree {
   type: "decree"
   id: string
   text: string
+  resolution?: DecreeResolution
   at: string
+}
+
+const normalizeClaim = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase()
+
+/** Whether a sealed decree explicitly settled this project promise. */
+export function matchesPromiseDecree(decree: Decree, promise: { file: string; text: string }): boolean {
+  const res = decree.resolution
+  if (!res?.promiseFile || !res.promiseText) return false
+  return res.promiseFile === promise.file && normalizeClaim(res.promiseText) === normalizeClaim(promise.text)
 }
 
 type Entry = Claim | Strike | Decree
@@ -100,8 +120,14 @@ export class Ledger {
 
   decrees = (): Decree[] => this.entries.filter((e) => e.type === "decree")
 
-  async decree(text: string): Promise<void> {
-    await this.append({ type: "decree", id: sha(text).slice(0, 8), text, at: new Date().toISOString() })
+  async decree(text: string, resolution?: DecreeResolution): Promise<void> {
+    await this.append({
+      type: "decree",
+      id: sha(text).slice(0, 8),
+      text,
+      ...(resolution && { resolution }),
+      at: new Date().toISOString(),
+    })
   }
 
   async record(claim: Omit<Claim, "type" | "id" | "at">): Promise<Claim> {

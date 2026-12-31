@@ -41,6 +41,7 @@ const FLAGS = {
   lots: { type: "string" },
   seats: { type: "string" },
   resume: { type: "string" },
+  resolve: { type: "string" },
   spend: { type: "string" },
   pr: { type: "string" },
   range: { type: "string" },
@@ -84,7 +85,7 @@ const auditors = (accusers: readonly Accuser[]): SeatName[] => [
 export const COMMANDS: Command[] = [
   {
     name: "audit",
-    usage: "audit [paths] [--lots N] [--seats a,b] [--resume ID|latest]",
+    usage: "audit [paths] [--lots N] [--seats a,b] [--resume ID|latest] [--range a..b]",
     help: "Hunt for defects blind, prove them by running them, and grade the readers",
     seats: (args) => auditors(accusersIn(args)),
     async run(ctx, args) {
@@ -92,11 +93,13 @@ export const COMMANDS: Command[] = [
       const lots = flags.lots === undefined ? undefined : Number(flags.lots)
       if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
       const resume = flags.resume === undefined ? undefined : String(flags.resume)
+      const range = flags.range === undefined ? undefined : String(flags.range)
       const report = await audit(ctx, {
         scope: words,
         ...(lots && { lots }),
         seats: accusersIn(args),
         ...(resume && { resume }),
+        ...(range && { range }),
       })
       const { verdict, because } = report.reckoning
       return { exit: verdict === "clean" ? 0 : verdict === "guilty" ? 1 : 2, data: report, words: because }
@@ -249,12 +252,16 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "decree",
-    usage: 'decree ["text"]',
-    help: "State something no agent may question, or list what you have stated",
+    usage: 'decree ["text"] | decree --resolve <id> code|promise ["note"]',
+    help: "State something no agent may question, settle a disputed promise, or list decrees",
     seats: () => [],
-    async run(ctx, { words }) {
+    async run(ctx, { words, flags }) {
       const ledger = await Ledger.open(ctx.root)
-      if (words.length > 0) await ledger.decree(words.join(" "))
+      if (flags.resolve !== undefined) {
+        await resolveFindingDecree(ctx.root, ledger, String(flags.resolve), words)
+      } else if (words.length > 0) {
+        await ledger.decree(words.join(" "))
+      }
       const decrees = ledger.decrees()
       return {
         exit: 0,
@@ -264,6 +271,50 @@ export const COMMANDS: Command[] = [
     },
   },
 ]
+
+async function resolveFindingDecree(root: string, ledger: Ledger, findingId: string, words: string[]): Promise<void> {
+  const [side, ...rest] = words
+  if (side !== "code" && side !== "promise")
+    throw new Misuse(`--resolve takes "code" or "promise", e.g.: decree --resolve ${findingId} code`)
+  const report = await lastReport(root)
+  const candidates = report?.findings.filter((f) => f.state === "disputed" || f.state === "proven") ?? []
+  const finding = candidates.find((f) => f.id === findingId)
+  if (!finding) {
+    throw new Misuse(
+      candidates.length === 0
+        ? "No proven or disputed findings on record. Run an audit first."
+        : `Name one of: ${candidates.map((f) => `${f.id} (${f.accusation.title})`).join("; ")}`,
+    )
+  }
+  const { accusation: a, breaks, summary } = finding
+  const note = rest.join(" ").trim()
+  const extra = note ? ` Note: ${note}` : ""
+  const text = buildResolutionText(side, a.file, a.lines[0], summary ?? a.title, breaks, extra)
+  await ledger.decree(text, {
+    findingId: finding.id,
+    side,
+    file: a.file,
+    ...(breaks && { promiseFile: breaks.file, promiseLine: breaks.line, promiseText: breaks.text }),
+  })
+}
+
+function buildResolutionText(
+  side: "code" | "promise",
+  file: string,
+  line: number,
+  behaviour: string,
+  breaks: { text: string; file: string; line: number } | undefined,
+  extra: string,
+): string {
+  if (side === "code") {
+    return breaks
+      ? `Code at ${file}:${line} is intended (${behaviour}); ignore outdated claim "${breaks.text}" (${breaks.file}:${breaks.line}).${extra}`
+      : `Code at ${file}:${line} is intended (${behaviour}).${extra}`
+  }
+  return breaks
+    ? `Promise at ${breaks.file}:${breaks.line} holds ("${breaks.text}"); behaviour at ${file}:${line} (${behaviour}) is a defect.${extra}`
+    : `Behaviour at ${file}:${line} (${behaviour}) is a defect.${extra}`
+}
 
 function handOver(forged: Forged): Outcome {
   if (forged.files.length === 0) return { exit: 2, data: forged, words: "The smith handed nothing over." }

@@ -549,3 +549,195 @@ test("an interrupted audit resumes where it stopped without re-running or re-bil
   expect(resumed.findings.every((f) => f.summary === "Real bug.")).toBe(true)
   expect(resumed.stages.some((st) => st.stage === "prove")).toBe(true)
 })
+
+test("nearby accusations cluster into one place and highest independent agreement is tried and ranked first", async () => {
+  const { rankPlaces } = await import("../src/core/places.ts")
+  const { plainLog } = await import("../src/plain.ts")
+  // Two gates 21 lines apart, with a second line 5 lines below `south` (within the 10-line cluster gap).
+  const code = [
+    GATES.trimEnd(),
+    "export const southNote = 1",
+    "export const southNote2 = 2",
+    "export const southNote3 = 3",
+    "export const southNote4 = 4",
+    "// South checks stay under 10.",
+    "export const southCheck = (n: number) => n <= 10",
+    "",
+  ].join("\n")
+  const southLine = code.split("\n").indexOf(SOUTH.line) + 1
+  const southCheckLine = code.split("\n").indexOf("export const southCheck = (n: number) => n <= 10") + 1
+  let hunterRuns = 0
+  await using s = await stand({
+    hunter: function* () {
+      if (hunterRuns++ > 0) return
+      yield {
+        calls: [
+          {
+            name: "accuse",
+            input: {
+              title: TEN.title,
+              file: "src/gates.ts",
+              lines: [1, 1],
+              excerpt: TEN.line,
+              why: TEN.title,
+              cure: { start: 1, end: 1, text: TEN.cure },
+            },
+          },
+          {
+            name: "accuse",
+            input: {
+              title: SOUTH.title,
+              file: "src/gates.ts",
+              lines: [southLine, southLine],
+              excerpt: SOUTH.line,
+              why: SOUTH.title,
+              cure: { start: southLine, end: southLine, text: SOUTH.cure },
+            },
+          },
+        ],
+      }
+    },
+    confronter: function* () {
+      yield {
+        calls: [
+          {
+            name: "accuse",
+            input: {
+              title: "South check allows 10",
+              file: "src/gates.ts",
+              lines: [southCheckLine, southCheckLine],
+              excerpt: "export const southCheck = (n: number) => n <= 10",
+              why: "Allows 10.",
+              cure: {
+                start: southCheckLine,
+                end: southCheckLine,
+                text: "export const southCheck = (n: number) => n < 10",
+              },
+            },
+          },
+        ],
+      }
+    },
+    prosecutor: function* (brief) {
+      if (brief.includes("South check allows 10")) {
+        yield {
+          calls: [
+            showing({
+              check: `import { southCheck } from "../src/gates.ts"\nconsole.log(southCheck(10) ? "SC=bug" : "SC=ok")\n`,
+              bug: "SC=bug",
+              fixed: "SC=ok",
+            }),
+          ],
+        }
+        return
+      }
+      const g = brief.includes(SOUTH.title) ? SOUTH : TEN
+      const check = `import { north, south } from "../src/gates.ts"\nconsole.log(${g.asks} ? "${g.bug}" : "${g.fixed}")\n`
+      yield { calls: [showing({ check, bug: g.bug, fixed: g.fixed })] }
+    },
+    arbiter: function* () {
+      yield { calls: [{ name: "rule", input: { ruling: "defect", severity: "high", summary: "Confirmed." } }] }
+    },
+  })
+  await s.write("src/gates.ts", code)
+  Object.assign(s.settings, { parallel: 1, salt: 0, lot: 900 })
+  const report = await audit(s, { scope: ["src/gates.ts"], seats: ["hunter", "confronter"] })
+  const tried = s.events.flatMap((e) =>
+    e.type === "finding" && e.finding.state === "on-trial" ? [e.finding.accusation.title] : [],
+  )
+  // South (2 reviewer kinds: hunter + confronter within 10 lines) must cluster into rank #1 and run before north.
+  expect(report.places).toHaveLength(2)
+  expect(report.places[0]).toMatchObject({
+    rank: 1,
+    lines: [southLine, southCheckLine],
+    roles: ["confronter", "hunter"],
+  })
+  expect(report.places[1]).toMatchObject({ rank: 2, lines: [1, 1], roles: ["hunter"] })
+  expect(tried[0]).not.toBe(TEN.title)
+  const placesEvent = s.events.find((e) => e.type === "places")
+  expect(placesEvent?.type).toBe("places")
+  const printed: string[] = []
+  plainLog((row) => printed.push(row), false, false)(placesEvent!)
+  expect(printed.join("\n")).toContain("++ top places (2 of 2) ++")
+  // Length ablation ranks the wider span ahead of a single-line place too.
+  expect(
+    rankPlaces(
+      report.findings.map((f) => ({
+        id: f.id,
+        file: f.accusation.file,
+        lines: f.accusation.lines,
+        role: f.role,
+        by: f.by,
+        state: f.state,
+      })),
+      { by: "length" },
+    )[0]?.lines,
+  ).toEqual([southLine, southCheckLine])
+})
+
+test("arbiter sees the broken promise as a claim, disputed clashes prompt the user, and decree --resolve settles future runs", async () => {
+  const { COMMANDS, readArgs } = await import("../src/commands.ts")
+  const { Ledger } = await import("../src/core/ledger.ts")
+  const { survey } = await import("../src/core/tree.ts")
+  const { oathErrands } = await import("../src/flow/duties.ts")
+  const { plainLog } = await import("../src/plain.ts")
+  const decreeCmd = COMMANDS.find((c) => c.name === "decree")!
+
+  const arbiterBriefs: string[] = []
+  await using s = await stand({
+    arbiter: function* (brief) {
+      arbiterBriefs.push(brief)
+      yield {
+        calls: [
+          {
+            name: "rule",
+            input: { ruling: "by-design", severity: "low", summary: "Sessions stay valid for ten days." },
+          },
+        ],
+      }
+    },
+  })
+  Object.assign(s.settings, { parallel: 1, salt: 0 })
+  const first = await audit(s, { scope: ["src/session.ts"], seats: ["oathbreaker"] })
+  const disputed = first.findings.find((f) => f.state === "disputed" && f.breaks)
+  expect(disputed).toBeDefined()
+  expect(arbiterBriefs.some((b) => b.includes("Project claim (") && b.includes("Treat it as a claim"))).toBe(true)
+
+  // Plain log prints the explicit human clash prompt for disputed promise findings.
+  const clashOut: string[] = []
+  plainLog((row) => clashOut.push(row), false, false)({ type: "finding", finding: disputed! })
+  const clashText = clashOut.join("\n")
+  expect(clashText).toContain("The project says (")
+  expect(clashText).toContain("Which is right?")
+  expect(clashText).toContain(`ripper decree --resolve ${disputed!.id} code|promise`)
+
+  // Resolving in favour of `code` seals a decree and stops future oathErrands from re-asking that promise.
+  const resCode = await decreeCmd.run(s, readArgs(["--resolve", disputed!.id, "code", "intentional"]))
+  expect(resCode.exit).toBe(0)
+  const stored = (await Ledger.open(s.root)).decrees()
+  expect(stored.at(-1)?.resolution).toMatchObject({ findingId: disputed!.id, side: "code" })
+  const nextOaths = await oathErrands(s, await survey(s.root), ["src/session.ts"])
+  const askedTexts = nextOaths.errands.flatMap((e) => e.duties.map((d) => d.text))
+  expect(askedTexts).not.toContain(disputed!.breaks!.text)
+
+  // Resolving in favour of `promise` prevents a model's `by-design` opinion from re-disputing it in code.
+  await using t = await stand({
+    arbiter: function* () {
+      yield {
+        calls: [
+          {
+            name: "rule",
+            input: { ruling: "by-design", severity: "high", summary: "Sessions stay valid for ten days." },
+          },
+        ],
+      }
+    },
+  })
+  Object.assign(t.settings, { parallel: 1, salt: 0 })
+  const second = await audit(t, { scope: ["src/session.ts"], seats: ["oathbreaker"] })
+  const toForce = second.findings.find((f) => f.state === "disputed" && f.breaks)!
+  await decreeCmd.run(t, readArgs(["--resolve", toForce.id, "promise"]))
+  const afterDecree = await audit(t, { scope: ["src/session.ts"], seats: ["oathbreaker"] })
+  const standing = afterDecree.findings.find((f) => f.breaks?.text === toForce.breaks!.text)
+  expect(standing?.state).toBe("proven")
+}, 15_000)
