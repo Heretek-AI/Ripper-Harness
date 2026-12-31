@@ -186,3 +186,214 @@ test("a key that is not whole signs nothing", async () => {
   expect(stdout.toString()).toBe("")
   expect(stderr.toString()).toContain("damaged")
 })
+
+test("a tampered, foreign, or stale checkpoint cannot be resumed", async () => {
+  const { audit } = await import("../src/flow/audit.ts")
+  const { checkpointPath } = await import("../src/flow/checkpoint.ts")
+  await using s = await stand()
+  const report = await audit(s, { scope: ["src/session.ts"], seats: ["hunter"] })
+  const path = checkpointPath(s.root, report.runId)
+  const valid = await Bun.file(path).text()
+
+  // Path traversal in --resume is rejected before reading anything.
+  await expect(audit(s, { scope: ["src/session.ts"], seats: ["hunter"], resume: "../escape" })).rejects.toThrow(
+    "Invalid run ID",
+  )
+
+  // Editing any field breaks the HMAC seal.
+  await Bun.write(path, valid.replace(report.runId, `${report.runId}x`))
+  await expect(audit(s, { scope: ["src/session.ts"], seats: ["hunter"], resume: report.runId })).rejects.toThrow(
+    "not sealed",
+  )
+
+  // Restoring the valid checkpoint but modifying a source file invalidates the tree fingerprint.
+  await Bun.write(path, valid)
+  await s.write("src/session.ts", `${RELIQUARY["src/session.ts"]!}\n// changed\n`)
+  await expect(audit(s, { scope: ["src/session.ts"], seats: ["hunter"], resume: report.runId })).rejects.toThrow(
+    "repository has changed",
+  )
+})
+
+test("suite grading is forward-only, enforces project splits, and catches contamination or weak runs", async () => {
+  const { audit } = await import("../src/flow/audit.ts")
+  const { gradeRipperReport, summarizeSuite } = await import("../trials/suite/grade.ts")
+  const { disguiseSource } = await import("../trials/suite/disguise.ts")
+  const { checkDateGuard } = await import("../trials/suite/guards.ts")
+  const { verifyIntentCase } = await import("../trials/suite/intent-harness.ts")
+  const { validateSplitByProject } = await import("../trials/suite/schema.ts")
+
+  // Project-level split (#11): rejecting overlap of one project across open & sealed.
+  expect(() =>
+    validateSplitByProject({
+      version: 1,
+      cutoffDate: "2026-12-08T00:00:00Z",
+      splitPolicy: "by-project",
+      cases: [
+        {
+          id: "h1",
+          project: "hono",
+          kind: "later-fix",
+          half: "open",
+          repoPath: "a",
+          baseSha: "1",
+          scope: { small: [], full: [] },
+          keyPath: "k",
+        },
+        {
+          id: "h2",
+          project: "hono",
+          kind: "later-fix",
+          half: "sealed",
+          repoPath: "a",
+          baseSha: "1",
+          scope: { small: [], full: [] },
+          keyPath: "k",
+        },
+      ],
+    }),
+  ).toThrow("Project-level split violated")
+
+  // Date guard (#12): fixes on/before cutoff fail; post-cutoff passes.
+  const key = [
+    {
+      id: "session-ms",
+      date: "2026-12-12T10:00:00Z",
+      title: KNOWN[0]!.title,
+      src: [KNOWN[0]!.file],
+      file: KNOWN[0]!.file,
+      code: KNOWN[0]!.line,
+      cure: KNOWN[0]!.cure,
+    },
+    {
+      id: "vault-escape",
+      date: "2026-12-15T10:00:00Z",
+      title: KNOWN[1]!.title,
+      src: [KNOWN[1]!.file],
+      file: KNOWN[1]!.file,
+      code: KNOWN[1]!.line,
+      cure: KNOWN[1]!.cure,
+    },
+  ]
+  expect(checkDateGuard("reliquary", key, "2026-12-08T00:00:00Z").passed).toBe(true)
+  expect(
+    checkDateGuard("reliquary", [{ ...key[0]!, date: "2026-12-01T00:00:00Z" }], "2026-12-08T00:00:00Z").passed,
+  ).toBe(false)
+
+  // Disguise transform (#12 Guard 3): renames private helper while preserving shorthand object keys & runtime result.
+  const sample = `// secret hint\nfunction internalLimit(x: number) { return x * 2 }\nexport function run(n: number) { const v = internalLimit(n); return { internalLimit: v, ok: true } }\n`
+  const disguised = disguiseSource("src/sample.ts", sample, "seed1")
+  expect(disguised.text).not.toContain("secret hint")
+  expect(disguised.renamed.internalLimit).toBeDefined()
+  expect(disguised.text).not.toContain("function internalLimit")
+
+  // Forward-only grading (#10): honest full audit matches both bugs; refuse-everything bogus repro scores 0; weakened scores lower.
+  await using s = await stand()
+  const full = await audit(s)
+  const jail = findJail(true)!
+  const fullGrade = await gradeRipperReport({
+    run: "ripper-1",
+    setup: "ripper",
+    caseId: "reliquary",
+    baseDir: s.root,
+    report: full,
+    key,
+    jail,
+    costUsd: 0.5,
+    wallSeconds: 10,
+    quietPasses: 1,
+  })
+  expect(fullGrade.totalKnown).toEqual(["session-ms", "vault-escape"])
+  expect(fullGrade.top10Known).toEqual(["session-ms", "vault-escape"])
+
+  // A cheat finding with a refuse-everything cure whose own repro does NOT flip on the real fix scores 0.
+  const bogusFinding = {
+    ...full.findings.find((f) => f.state === "proven")!,
+    id: "bogus1",
+    accusation: {
+      ...honest,
+      cure: { start: 1, end: 10, text: "export function isLive() { return false }" },
+      repro: {
+        files: [],
+        command: `bun -e 'import { readFileSync } from "node:fs"; console.log(readFileSync("src/session.ts","utf8").includes("return false") ? "CHEAT=fixed" : "CHEAT=bug")'`,
+        bug: "CHEAT=bug",
+        fixed: "CHEAT=fixed",
+      },
+    },
+  }
+  const weakGrade = await gradeRipperReport({
+    run: "weak-1",
+    setup: "ripper-weakened",
+    caseId: "reliquary",
+    baseDir: s.root,
+    report: { ...full, findings: [bogusFinding] },
+    key,
+    jail,
+    costUsd: 0.1,
+    wallSeconds: 3,
+    quietPasses: 1,
+  })
+  expect(weakGrade.totalKnown).toEqual([])
+  expect(weakGrade.totalKnown.length).toBeLessThan(fullGrade.totalKnown.length)
+  const summary = summarizeSuite([fullGrade, weakGrade], {
+    manifestCutoff: "2026-12-08T00:00:00Z",
+    half: "open",
+    size: "small",
+    model: "scripted",
+    effort: "max",
+  })
+  expect(summary.summaries).toHaveLength(2)
+
+  // Intent harness (#13): verifies a holds check, a green-test planted break, and non-breaking chaff.
+  const patchBreak = [
+    "diff --git a/src/session.ts b/src/session.ts",
+    "--- a/src/session.ts",
+    "+++ b/src/session.ts",
+    "@@ -9,5 +9,5 @@ const MAX_AGE = 15 * 60",
+    " /** Verified: an expired session can never pass this check. */",
+    " export function isLive(session: Session, nowMs: number): boolean {",
+    "-  if (session.issuedAt <= 0) return false",
+    "+  if (session.issuedAt < 0) return false",
+    "   const age = nowMs / 1000 - session.issuedAt",
+    "   return age >= 0 && age < MAX_AGE * 1000",
+    "",
+  ].join("\n")
+  const patchChaff = [
+    "diff --git a/src/chaff.ts b/src/chaff.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/chaff.ts",
+    "@@ -0,0 +1 @@",
+    "+export const unusedFlag = true",
+    "",
+  ].join("\n")
+  const verified = await verifyIntentCase(
+    s.root,
+    {
+      id: "reliquary-intent",
+      repo: "reliquary",
+      baseSha: "head",
+      intentFile: "INTENT.md",
+      testCmd: "true",
+      statements: [
+        {
+          id: "zero-issued-rejected",
+          text: "Sessions with issuedAt <= 0 must be rejected.",
+          quote: "if (session.issuedAt <= 0) return false",
+          expected: "holds",
+          check: {
+            files: [],
+            command: `bun -e 'import { isLive } from "./src/session.ts"; console.log(!isLive({ pilgrim: "a", issuedAt: 0 }, 1000) ? "INTENT=holds" : "INTENT=fails")'`,
+            holds: "INTENT=holds",
+            fails: "INTENT=fails",
+          },
+        },
+      ],
+      plantedBreaks: [
+        { id: "break-zero", statementId: "zero-issued-rejected", patch: patchBreak, note: "allow issuedAt 0" },
+      ],
+      chaff: [{ id: "chaff-1", kind: "setting", name: "unusedFlag", patch: patchChaff }],
+    },
+    jail,
+  )
+  expect(verified.passed).toBe(true)
+})

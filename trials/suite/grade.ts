@@ -1,0 +1,322 @@
+// Execution-first grading engine for the repeatable evaluation suite (#10).
+//
+// How it grades (the #10 rule):
+//   1. Quiet stability: re-run every proven finding's repro serially (3x) on untouched base code.
+//   2. Forward-only real-fix match: apply ONLY the real fix for each known bug onto base code,
+//      and run the finding's OWN repro. A match holds ONLY if the finding's repro turns from
+//      `bug` to `fixed`. Never count the reverse (finding's cure turning the key's check), because
+//      a cure that refuses everything passes falsely.
+//   3. False alarms on repaired code: re-run quiet-verified repros on the repaired tree; any that
+//      still print `bug` count as false alarms.
+//   4. Primary metric: known bugs in the first 10 ranked results, plus spread across runs.
+import { cp, mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, isAbsolute, join } from "node:path"
+import { Bench, type Jail } from "../../src/core/bench.ts"
+import { fire, saidOnly } from "../../src/core/probe.ts"
+import { applyCure } from "../../src/core/proof.ts"
+import { survey } from "../../src/core/tree.ts"
+import type { AuditReport } from "../../src/flow/audit.ts"
+import type { Finding } from "../../src/flow/events.ts"
+import {
+  type BugKeyEntry,
+  type RunGrade,
+  type SplitHalf,
+  type SuiteGradeReport,
+  type SuiteSize,
+  spreadOf,
+} from "./schema.ts"
+
+export interface PlaceCluster {
+  file: string
+  start: number
+  end: number
+  findings: Finding[]
+  roles: number
+  seats: number
+  proven: number
+}
+
+const SEVERITY_ORDER: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 }
+
+/** Groups findings in the same file whose line ranges overlap or lie within `gap` lines (default 10, per #14). */
+export function clusterPlaces(findings: Finding[], gap = 10): PlaceCluster[] {
+  const clusters: PlaceCluster[] = []
+  const sorted = findings.toSorted(
+    (a, b) => a.accusation.file.localeCompare(b.accusation.file) || a.accusation.lines[0] - b.accusation.lines[0],
+  )
+  for (const f of sorted) {
+    const { file, lines } = f.accusation
+    const prev = clusters.at(-1)
+    if (prev && prev.file === file && lines[0] <= prev.end + gap) {
+      prev.end = Math.max(prev.end, lines[1])
+      prev.findings.push(f)
+    } else {
+      clusters.push({ file, start: lines[0], end: lines[1], findings: [f], roles: 0, seats: 0, proven: 0 })
+    }
+  }
+  for (const c of clusters) {
+    c.roles = new Set(c.findings.map((f) => f.role)).size
+    c.seats = new Set(c.findings.map((f) => f.by)).size
+    c.proven = c.findings.filter((f) => f.state === "proven" || f.state === "disputed").length
+  }
+  return clusters
+}
+
+/**
+ * Returns the top `limit` (default 10) proven/disputed findings ordered by the requested ranking strategy.
+ * - `agreement`: places ranked by distinct reviewer kinds, then distinct seats (per #14).
+ * - `length`: places ranked by span length descending (ablation comparator from #14).
+ * - `severity`: individual proven/disputed findings by arbiter severity descending.
+ */
+export function topRanked(
+  allFindings: Finding[],
+  standingIds: ReadonlySet<string>,
+  order: "agreement" | "length" | "severity" = "agreement",
+  limit = 10,
+): Finding[] {
+  const standing = allFindings.filter((f) => standingIds.has(f.id))
+  if (order === "severity") {
+    return standing
+      .toSorted((a, b) => (SEVERITY_ORDER[b.severity ?? ""] ?? 0) - (SEVERITY_ORDER[a.severity ?? ""] ?? 0))
+      .slice(0, limit)
+  }
+  const clusters = clusterPlaces(allFindings, 10).filter((c) => c.findings.some((f) => standingIds.has(f.id)))
+  const ordered =
+    order === "agreement"
+      ? clusters.toSorted(
+          (a, b) =>
+            b.roles - a.roles || b.seats - a.seats || b.proven - a.proven || b.findings.length - a.findings.length,
+        )
+      : clusters.toSorted((a, b) => b.end - b.start - (a.end - a.start))
+  // Each ranked place counts as one slot in the top 10, carrying all its standing proofs (per #14: "ten places, with the proofs under each").
+  return ordered.slice(0, limit).flatMap((c) => c.findings.filter((f) => standingIds.has(f.id)))
+}
+
+/** Applies a unified diff to a temporary copy of `baseDir`, returning the copy directory or undefined if it did not apply. */
+async function withUnifiedFix(baseDir: string, diffText: string): Promise<string | undefined> {
+  const dir = await mkdtemp(join(tmpdir(), "ripper-fix-"))
+  await cp(baseDir, dir, { recursive: true })
+  const proc = Bun.spawn(["git", "apply", "--3way", "--whitespace=nowarn", "-"], {
+    cwd: dir,
+    stdin: new Blob([diffText]),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if ((await proc.exited) === 0) return dir
+  // Fallback when baseDir is not a git repo: `git apply` without `--3way`.
+  const plain = Bun.spawn(["git", "apply", "--whitespace=nowarn", "-"], {
+    cwd: dir,
+    stdin: new Blob([diffText]),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if ((await plain.exited) === 0) return dir
+  await rm(dir, { recursive: true, force: true })
+  return undefined
+}
+
+async function resolveFixDiff(bug: BugKeyEntry, keyDir?: string): Promise<string | undefined> {
+  if (bug.fixDiff) return bug.fixDiff
+  if (bug.fixPatch) {
+    const path = isAbsolute(bug.fixPatch) || !keyDir ? bug.fixPatch : join(keyDir, bug.fixPatch)
+    const file = Bun.file(path)
+    if (await file.exists()) return file.text()
+  }
+  return undefined
+}
+
+function applySnippetCure(body: string, code: string, cure: string): string | undefined {
+  const at = body.indexOf(code)
+  if (at === -1 || body.indexOf(code, at + 1) !== -1) return undefined
+  const start = body.slice(0, at).split("\n").length
+  const end = start + code.split("\n").length - 1
+  return applyCure(body, { start, end, text: cure })
+}
+
+export interface GradeRipperOptions {
+  run: string
+  setup: RunGrade["setup"]
+  caseId: string
+  baseDir: string
+  repairedDir?: string
+  modulesDir?: string
+  report: AuditReport
+  key: BugKeyEntry[]
+  keyDir?: string
+  model?: string
+  jail: Jail
+  costUsd: number
+  wallSeconds: number
+  /** Quiet serial re-verification passes on baseDir (default 3). */
+  quietPasses?: number
+}
+
+/**
+ * Grades a Ripper audit report mechanically via forward-only real-fix execution.
+ * Any bug quarantined for `model` by #12 Guard 2 is excluded from the key.
+ */
+export async function gradeRipperReport(opts: GradeRipperOptions): Promise<RunGrade> {
+  const quietPasses = opts.quietPasses ?? 3
+  const baseTree = await survey(opts.baseDir)
+  const basePaths = baseTree.files.map((f) => f.path)
+  const modules = opts.modulesDir ?? opts.baseDir
+  const raiseBase = (rewrite?: (path: string, text: string) => string) =>
+    Bench.raise({ root: opts.baseDir, modules, paths: basePaths, jail: opts.jail, ...(rewrite && { rewrite }) })
+
+  const claimed = opts.report.findings.filter(
+    (f) => f.accusation.repro && (f.state === "proven" || f.state === "disputed"),
+  )
+
+  // Step 1: quiet serial stability check on untouched base code.
+  const quietHeld: Finding[] = []
+  let quietDropped = 0
+  for (const finding of claimed) {
+    const repro = finding.accusation.repro!
+    let ok = true
+    for (let i = 0; i < quietPasses && ok; i++) {
+      const echo = await fire(repro, () => raiseBase())
+      if (!saidOnly(echo, repro.bug, repro.fixed)) ok = false
+    }
+    if (ok) quietHeld.push(finding)
+    else quietDropped++
+  }
+
+  // Filter out any bugs quarantined for this model by #12 Guard 2.
+  const activeKey = opts.key.filter(
+    (bug) => !opts.model || !(bug.quarantined ?? []).some((q) => q.model === opts.model),
+  )
+
+  // Step 2: forward-only real-fix matching. A finding matches known bug `k` ONLY when applying
+  // `k`'s real fix turns the finding's OWN repro from `bug` to `fixed`.
+  const matchedByFinding = new Map<string, Set<string>>(quietHeld.map((f) => [f.id, new Set()]))
+  for (const bug of activeKey) {
+    const diff = await resolveFixDiff(bug, opts.keyDir)
+    if (diff) {
+      const fixedDir = await withUnifiedFix(opts.baseDir, diff)
+      if (!fixedDir) continue
+      try {
+        const fixedTree = await survey(fixedDir)
+        const fixedPaths = fixedTree.files.map((f) => f.path)
+        const raiseFixed = () => Bench.raise({ root: fixedDir, modules, paths: fixedPaths, jail: opts.jail })
+        for (const finding of quietHeld) {
+          const repro = finding.accusation.repro!
+          const echo = await fire(repro, raiseFixed)
+          if (saidOnly(echo, repro.fixed, repro.bug)) matchedByFinding.get(finding.id)!.add(bug.id)
+        }
+      } finally {
+        await rm(fixedDir, { recursive: true, force: true })
+      }
+    } else if (bug.file && bug.code && bug.cure !== undefined) {
+      const target = bug.file
+      const code = bug.code
+      const cure = bug.cure
+      for (const finding of quietHeld) {
+        const repro = finding.accusation.repro!
+        const echo = await fire(repro, () =>
+          raiseBase((path, body) => (path === target ? (applySnippetCure(body, code, cure) ?? body) : body)),
+        )
+        if (saidOnly(echo, repro.fixed, repro.bug)) matchedByFinding.get(finding.id)!.add(bug.id)
+      }
+    }
+  }
+
+  // Step 3: false alarms on repaired code — repros that still print `bug` on the repaired tree.
+  let falseAlarmsOnRepaired = 0
+  if (opts.repairedDir) {
+    const repTree = await survey(opts.repairedDir)
+    const repPaths = repTree.files.map((f) => f.path)
+    const raiseRepaired = () => Bench.raise({ root: opts.repairedDir!, modules, paths: repPaths, jail: opts.jail })
+    for (const finding of quietHeld) {
+      const repro = finding.accusation.repro!
+      const echo = await fire(repro, raiseRepaired)
+      if (saidOnly(echo, repro.bug, repro.fixed)) falseAlarmsOnRepaired++
+    }
+  }
+
+  const standingIds = new Set(quietHeld.map((f) => f.id))
+  const collectKnown = (subset: Finding[]) =>
+    [...new Set(subset.flatMap((f) => [...(matchedByFinding.get(f.id) ?? [])]))].sort()
+
+  const agreementTop = topRanked(opts.report.findings, standingIds, "agreement", 10)
+  const lengthTop = topRanked(opts.report.findings, standingIds, "length", 10)
+  const severityTop = topRanked(opts.report.findings, standingIds, "severity", 10)
+
+  return {
+    run: opts.run,
+    setup: opts.setup,
+    caseId: opts.caseId,
+    findingsTotal: claimed.length,
+    quietHeld: quietHeld.length,
+    quietDropped,
+    top10Known: collectKnown(agreementTop),
+    totalKnown: collectKnown(quietHeld),
+    falseAlarmsOnRepaired,
+    costUsd: Number(opts.costUsd.toFixed(4)),
+    wallSeconds: Math.round(opts.wallSeconds),
+    rankAblation: {
+      agreementTop10: collectKnown(agreementTop).length,
+      lengthTop10: collectKnown(lengthTop).length,
+      severityTop10: collectKnown(severityTop).length,
+    },
+  }
+}
+
+/** Aggregates per-run grades into #10's 5-metric summary with spread across runs. */
+export function summarizeSuite(
+  runs: RunGrade[],
+  meta: { manifestCutoff: string; half: SplitHalf; size: SuiteSize; model: string; effort: string },
+): SuiteGradeReport {
+  const groups = Map.groupBy(runs, (r) => `${r.setup}\0${r.caseId}`)
+  const summaries = [...groups.values()].map((own) => {
+    const first = own[0]!
+    const unionTop10 = new Set(own.flatMap((r) => r.top10Known)).size
+    const unionTotal = new Set(own.flatMap((r) => r.totalKnown)).size
+    return {
+      setup: first.setup,
+      caseId: first.caseId,
+      runs: own.length,
+      top10Known: spreadOf(
+        own.map((r) => r.top10Known.length),
+        unionTop10,
+      ),
+      totalKnown: spreadOf(
+        own.map((r) => r.totalKnown.length),
+        unionTotal,
+      ),
+      falseAlarmsOnRepaired: spreadOf(own.map((r) => r.falseAlarmsOnRepaired)),
+      costUsd: spreadOf(own.map((r) => r.costUsd)),
+      wallSeconds: spreadOf(own.map((r) => r.wallSeconds)),
+    }
+  })
+  return {
+    generatedAt: new Date().toISOString(),
+    ...meta,
+    summaries,
+    runs,
+  }
+}
+
+/** Formats a SuiteGradeReport as a concise Markdown comparison table covering all 5 metrics from #10. */
+export function formatMarkdownReport(report: SuiteGradeReport): string {
+  const fmt = (s: { min: number; median: number; max: number; union?: number }, money = false) => {
+    const n = (v: number) => (money ? `$${v.toFixed(2)}` : String(v))
+    const range = `${n(s.min)}/${n(s.median)}/${n(s.max)}`
+    return s.union !== undefined ? `${range} (union ${s.union})` : range
+  }
+  const lines = [
+    `# Suite Grade (${report.half} / ${report.size})`,
+    "",
+    `Model: \`${report.model}\` (effort: \`${report.effort}\`), cutoff: \`${report.manifestCutoff}\`, generated: \`${report.generatedAt}\``,
+    "",
+    "| Case | Setup | Runs | Known in first 10 (min/med/max, union) | Known proven (min/med/max, union) | False alarms on repaired | Cost USD | Time (s) |",
+    "|---|---|---:|---|---|---|---|---|",
+    ...report.summaries.map(
+      (s) =>
+        `| ${s.caseId} | ${s.setup} | ${s.runs} | ${fmt(s.top10Known)} | ${fmt(s.totalKnown)} | ${fmt(s.falseAlarmsOnRepaired)} | ${fmt(s.costUsd, true)} | ${fmt(s.wallSeconds)} |`,
+    ),
+  ]
+  return `${lines.join("\n")}\n`
+}
+
+export const keyDirOf = (keyPath: string) => dirname(keyPath)
