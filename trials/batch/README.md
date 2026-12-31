@@ -57,7 +57,7 @@ How far to trust it:
 - The reviewers were built with these 16 defects in mind, so none of this says how Ripper does on other code.
 - Run 1 was stopped by a time limit before its gatekeepers were through. Its proofs were made afterwards with [`prove-part.ts`](prove-part.ts), by Ripper's own rules, for the 6 of 19 parts that hold a charge matching a known defect. That is enough for this count and nothing else.
 - All 259 defects that runs 2 and 3 call proven or disputed were asked again on a quiet machine. One no longer holds: it measured time, and three audits at once had made the machine slow.
-- [`score.ts`](../teamwork-fa59b71/score.ts) gave run 2 14 of 16 before that was noticed, because any cure at all seems to mend a defect that is not there. It now asks every repro again first. It also counts cures that refuse a check for a reason of their own, so the blind match is the number to use.
+- [`score.ts`](../teamwork-fa59b71/score.ts) gave run 2 14 of 16 before that was noticed, because any cure at all seems to mend a defect that is not there. It now asks every repro again first, and says 6. It still counts cures that refuse a check for a reason of their own, so the blind match is the number to use.
 - Findings that are not in the key were not checked for truth or weight.
 
 ## Run one
