@@ -513,37 +513,123 @@ test("unused or voided identity parameters and diff-removed checks become gateke
   expect(inspect.habits).toContain("uses the second argument of `execute`")
   expect(cleaned.ignored).toContainEqual({ param: "callCtx", kind: "missing-peer-param", peers: 3, of: 4 })
 
-  // Python and Go handlers also flag unused/blanked identity params.
-  const pySrc = `@app.route("/approve")\ndef approve(req, session: Session):\n    return "ok"\n`
+  // Mixed sibling identity parameter names report generic peer support instead of misattributing one name.
+  const mixedPeers = compared(
+    doorsIn(
+      "src/mixed.ts",
+      [
+        `app.post("/a", (ctx: CallContext) => ctx.id)`,
+        `app.post("/b", (session: Session) => session.id)`,
+        `app.post("/c", (user: User) => user.id)`,
+        `app.post("/d", (body: string) => body)`,
+      ].join("\n"),
+    ),
+  )
+  expect(mixedPeers.find((d) => d.name === "/d")?.ignored).toEqual([
+    { param: "", kind: "missing-peer-param", peers: 3, of: 4 },
+  ])
+
+  // TS assertions count as real uses; shadowed bindings do not; defaulted typed params count; defaults are not bindings.
+  const astEdgeDoors = doorsIn(
+    "src/edges.ts",
+    [
+      `tools.register({ name: "cast", execute(args: string, callCtx: CallContext) { return (callCtx as CallContext).actor + args } })`,
+      `tools.register({ name: "shadow", execute(args: string, callCtx: CallContext) { const nested = (callCtx: string) => callCtx; return nested(args) } })`,
+      `tools.register({ name: "defaultTyped", execute(args: string, credentials: Principal = getPrincipal()) { return args } })`,
+      `tools.register({ name: "defaultRef", execute(args: string, { value = callCtx }: { value?: string }) { return args + value } })`,
+    ].join("\n"),
+  )
+  expect(astEdgeDoors.find((d) => d.name === "cast")?.ignored).toEqual([])
+  expect(astEdgeDoors.find((d) => d.name === "shadow")?.ignored).toEqual([{ param: "callCtx", kind: "unused" }])
+  expect(astEdgeDoors.find((d) => d.name === "defaultTyped")?.ignored).toEqual([
+    { param: "credentials", kind: "unused" },
+  ])
+  expect(astEdgeDoors.find((d) => d.name === "defaultRef")?.ignored).toEqual([])
+
+  // Python and Go handlers: comments/strings do not count as uses; single-line and multiline Go handlers extract cleanly.
+  const pySrc = [
+    `@app.route("/approve")`,
+    `def approve(req, session: Session):`,
+    `    # session is not checked`,
+    `    return "session"`,
+    "",
+  ].join("\n")
   expect(doorsIn("src/app.py", pySrc)[0]?.ignored).toEqual([
     { param: "req", kind: "unused" },
     { param: "session", kind: "unused" },
   ])
-  const goSrc = `package srv\nfunc handleApprove(ctx context.Context, id string) {\n\t_ = ctx\n\tprintln(id)\n}\nfunc wire(mux *Mux) {\n\tmux.HandleFunc("/approve", handleApprove)\n}\n`
-  expect(doorsIn("src/srv.go", goSrc)[0]?.ignored).toEqual([{ param: "ctx", kind: "voided" }])
+  const goSrc = [
+    `package srv`,
+    `func handleApprove(ctx context.Context, id string) {`,
+    `\t_ = ctx`,
+    `\tprintln(id)`,
+    `}`,
+    `func handleInline(ctx context.Context, id string) { println(ctx) }`,
+    `func handleMultiUnused(`,
+    `\tctx context.Context,`,
+    `\tid string,`,
+    `) {`,
+    `\tprintln(id)`,
+    `}`,
+    `func handleMultiUsed(`,
+    `\tid string,`,
+    `\tctx context.Context,`,
+    `) {`,
+    `\tprintln(ctx)`,
+    `}`,
+    `func wire(mux *Mux) {`,
+    `\tmux.HandleFunc("/approve", handleApprove)`,
+    `\tmux.HandleFunc("/inline", handleInline)`,
+    `\tmux.HandleFunc("/multi-unused", handleMultiUnused)`,
+    `\tmux.HandleFunc("/multi-used", handleMultiUsed)`,
+    `}`,
+    "",
+  ].join("\n")
+  const goDoors = doorsIn("src/srv.go", goSrc)
+  expect(goDoors.find((d) => d.name === "/approve")?.ignored).toEqual([{ param: "ctx", kind: "voided" }])
+  expect(goDoors.find((d) => d.name === "/inline")?.ignored).toEqual([])
+  expect(goDoors.find((d) => d.name === "/multi-unused")?.ignored).toEqual([{ param: "ctx", kind: "unused" }])
+  expect(goDoors.find((d) => d.name === "/multi-used")?.ignored).toEqual([])
 
-  // Unified diff removing a refusal, a check call, and an identity param (while ignoring a re-indented refusal).
+  // Unified diff: removals, Git-quoted paths, unchanged `if` header losing its throw, expression check calls,
+  // argument-changed calls, and multiline parameter deletion.
   const diff = [
     "diff --git a/src/tools.ts b/src/tools.ts",
     "--- a/src/tools.ts",
     "+++ b/src/tools.ts",
-    "@@ -1,10 +1,5 @@",
-    "-export function approve(args: string, callCtx: CallContext) {",
-    "+export function approve(args: string) {",
+    "@@ -1,14 +1,10 @@",
+    " export function approve(",
+    "   args: string,",
+    "-  callCtx: CallContext,",
+    " ) {",
     "-  if (!callCtx.isAdmin) throw new Error('denied')",
     "-  requireKeeper(callCtx)",
+    "+  const data = requireKeeper(serviceCtx)",
+    "-  const allowed = checkPermission(callCtx)",
+    "-  if (checkPermission(callCtx)) run()",
+    "   if (!ok) {",
+    "-    throw new Error('bad')",
+    "+    console.log('bad')",
+    "   }",
     "-  if (!args) return ''",
     "+    if (!args) return ''",
     "   return args",
     " }",
+    `diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"`,
+    `--- "a/src/caf\\303\\251.ts"`,
+    `+++ "b/src/caf\\303\\251.ts"`,
+    "@@ -1,3 +1,2 @@",
+    " export function brew(ctx: CallContext) {",
+    "-  verifyAccess(ctx)",
+    "   return true",
+    " }",
     "",
   ].join("\n")
   const removed = removedChecksIn(diff)
-  expect(removed.map((r) => r.kind).sort((a, b) => a.localeCompare(b))).toEqual([
-    "check-call",
-    "identity-param",
-    "refusal",
-  ])
+  expect(removed.filter((r) => r.kind === "identity-param")).toHaveLength(1)
+  expect(removed.filter((r) => r.kind === "refusal")).toHaveLength(2)
+  expect(removed.filter((r) => r.kind === "check-call")).toHaveLength(4)
+  expect(removed.some((r) => r.file === "src/café.ts" && r.kind === "check-call")).toBe(true)
   expect(removed.some((r) => r.removed.includes("if (!args)"))).toBe(false)
 
   // Both lists reach the gatekeeper as numbered Duty questions and never become auto-findings.
@@ -568,4 +654,17 @@ test("unused or voided identity parameters and diff-removed checks become gateke
   expect(allBriefs).toContain("removed in this diff")
   expect(allBriefs).toContain("requireKeeper(callCtx)")
   expect(report.findings).toHaveLength(0)
+
+  // Invalid --range fails before running any model seats.
+  let hunterOpened = 0
+  await using badRangeStand = await stand({
+    hunter: function* () {
+      hunterOpened++
+      yield { calls: [{ name: "rest", input: { summary: "done" } }] }
+    },
+  })
+  await expect(
+    audit(badRangeStand, { scope: ["src/session.ts"], seats: ["hunter", "gatekeeper"], range: "HEAD~999..HEAD" }),
+  ).rejects.toThrow(/git diff/)
+  expect(hunterOpened).toBe(0)
 })

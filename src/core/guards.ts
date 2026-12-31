@@ -16,9 +16,61 @@ const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length
 export const CHECKS =
   /^\s*(?:await )?(?:\w+\.)*(?:assert|require|check|ensure|validate|verify|guard|must|authori[sz]e|deny|refuse|reject|forbid)\w*\(/i
 
-/** Parameter names that carry caller, session, permission, or tenant identity. */
-export const IDENTITY_PARAM =
-  /^_?(?:(?:call|auth|req(?:uest)?|user|caller|session|actor|principal|tenant|owner|client|subject|member|sender|account|perm(?:ission)?|role|token|identity)(?:_?(?:id|ids|ctx|context|info|data|state|token|role|auth|name|key))?|ctx|context|req|request)$/i
+const IDENTITY_EXACT = new Set([
+  "ctx",
+  "context",
+  "auth",
+  "req",
+  "request",
+  "user",
+  "caller",
+  "session",
+  "actor",
+  "principal",
+  "tenant",
+  "owner",
+  "client",
+  "subject",
+  "member",
+  "sender",
+  "account",
+  "perm",
+  "permission",
+  "permissions",
+  "role",
+  "token",
+  "identity",
+])
+
+const IDENTITY_PREFIXES = new Set([...IDENTITY_EXACT, "call"])
+
+const IDENTITY_SUFFIXES = new Set([
+  "id",
+  "ids",
+  "ctx",
+  "context",
+  "info",
+  "data",
+  "state",
+  "token",
+  "role",
+  "auth",
+  "name",
+  "key",
+])
+
+/** Whether a parameter name represents caller, session, permission, or tenant identity. */
+export function isIdentityParamName(raw: string): boolean {
+  const clean = raw.replace(/^_+/, "")
+  if (!clean) return false
+  const lower = clean.toLowerCase()
+  if (IDENTITY_EXACT.has(lower)) return true
+  const parts = clean
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split("_")
+  return parts.length === 2 && IDENTITY_PREFIXES.has(parts[0]!) && IDENTITY_SUFFIXES.has(parts[1]!)
+}
 
 /** Type names that say who is asking or on whose behalf. */
 export const IDENTITY_TYPE =
@@ -35,15 +87,25 @@ export function* refusalsIn(text: string): Generator<{ index: number; text: stri
   }
 }
 
+function singleLineRefusal(trimmedOpen: string): boolean {
+  const oneLine = /^ ?\(.*\) (\w.*)$/.exec(trimmedOpen)?.[1]
+  if (oneLine) return refuses(oneLine)
+  const brace = trimmedOpen.indexOf("{")
+  if (brace === -1 || !trimmedOpen.endsWith("}")) return false
+  const inner = trimmedOpen.slice(brace + 1, -1).trim()
+  const stmt = inner.endsWith(";") ? inner.slice(0, -1).trim() : inner
+  return Boolean(stmt && !/[{};]/.test(stmt) && refuses(stmt))
+}
+
 /** The refusal that starts on this line, whole. */
 export function refusalAt(lines: string[], i: number): string | undefined {
   const line = lines[i]!
   const opening = /^[ \t]+if\b(.*)$/.exec(line)?.[1]
   if (opening === undefined) return undefined
-  const oneLine = /^ ?\(.*\) (\w.*)$/.exec(opening)?.[1]
-  if (oneLine && !/[{(,]$/.test(line)) return refuses(oneLine) ? line : undefined
-  const braces = line.trimEnd().endsWith("{")
-  if (!braces && !line.trimEnd().endsWith(":")) return undefined
+  const trimmedOpen = opening.trimEnd()
+  if (!/[{(,]$/.test(trimmedOpen)) return singleLineRefusal(trimmedOpen) ? line : undefined
+  const braces = trimmedOpen.endsWith("{")
+  if (!braces && !trimmedOpen.endsWith(":")) return undefined
   const inside = (l: string) => !l.trim() || indentOf(l) > indentOf(line)
   const after = lines.slice(i + 1, i + REFUSAL_LINES + 1).findIndex((l) => !inside(l))
   // Either it is too long, or it is what the file ends with.

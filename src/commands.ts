@@ -277,24 +277,34 @@ async function resolveFindingDecree(root: string, ledger: Ledger, findingId: str
   if (side !== "code" && side !== "promise")
     throw new Misuse(`--resolve takes "code" or "promise", e.g.: decree --resolve ${findingId} code`)
   const report = await lastReport(root)
-  const candidates = report?.findings.filter((f) => f.state === "disputed" || f.state === "proven") ?? []
+  const standing = report?.findings.filter((f) => f.state === "disputed" || f.state === "proven") ?? []
+  const candidates = standing.filter((f) => f.breaks !== undefined)
   const finding = candidates.find((f) => f.id === findingId)
   if (!finding) {
+    if (standing.some((f) => f.id === findingId)) {
+      throw new Misuse(
+        `Finding ${findingId} is not backed by a project promise; use \`decree "..."\` for general rules.`,
+      )
+    }
+    const list = candidates.map((f) => `${f.id} (${f.accusation.title})`).join("; ")
     throw new Misuse(
       candidates.length === 0
-        ? "No proven or disputed findings on record. Run an audit first."
-        : `Name one of: ${candidates.map((f) => `${f.id} (${f.accusation.title})`).join("; ")}`,
+        ? "No promise-backed proven or disputed findings on record. Run an audit first."
+        : `Name one of: ${list}`,
     )
   }
   const { accusation: a, breaks, summary } = finding
+  const promise = breaks!
   const note = rest.join(" ").trim()
   const extra = note ? ` Note: ${note}` : ""
-  const text = buildResolutionText(side, a.file, a.lines[0], summary ?? a.title, breaks, extra)
+  const text = buildResolutionText(side, a.file, a.lines[0], summary ?? a.title, promise, extra)
   await ledger.decree(text, {
     findingId: finding.id,
     side,
     file: a.file,
-    ...(breaks && { promiseFile: breaks.file, promiseLine: breaks.line, promiseText: breaks.text }),
+    promiseFile: promise.file,
+    promiseLine: promise.line,
+    promiseText: promise.text,
   })
 }
 
@@ -303,17 +313,13 @@ function buildResolutionText(
   file: string,
   line: number,
   behaviour: string,
-  breaks: { text: string; file: string; line: number } | undefined,
+  breaks: { text: string; file: string; line: number },
   extra: string,
 ): string {
   if (side === "code") {
-    return breaks
-      ? `Code at ${file}:${line} is intended (${behaviour}); ignore outdated claim "${breaks.text}" (${breaks.file}:${breaks.line}).${extra}`
-      : `Code at ${file}:${line} is intended (${behaviour}).${extra}`
+    return `Code at ${file}:${line} is intended (${behaviour}); ignore outdated claim "${breaks.text}" (${breaks.file}:${breaks.line}).${extra}`
   }
-  return breaks
-    ? `Promise at ${breaks.file}:${breaks.line} holds ("${breaks.text}"); behaviour at ${file}:${line} (${behaviour}) is a defect.${extra}`
-    : `Behaviour at ${file}:${line} (${behaviour}) is a defect.${extra}`
+  return `Promise at ${breaks.file}:${breaks.line} holds ("${breaks.text}"); behaviour at ${file}:${line} (${behaviour}) is a defect.${extra}`
 }
 
 function handOver(forged: Forged): Outcome {

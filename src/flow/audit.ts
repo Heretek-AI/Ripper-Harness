@@ -114,13 +114,20 @@ async function diffForRange(root: string, range: string): Promise<string> {
   const [from = "", rawTo = "HEAD"] = range.split("..")
   const to = rawTo || "HEAD"
   if (!SAFE_REV.test(from) || !SAFE_REV.test(to)) throw new Error(`Invalid revision range "${range}".`)
-  const proc = Bun.spawn(["git", "diff", `${from}..${to}`, "--"], { cwd: root, stdout: "pipe", stderr: "pipe" })
+  const proc = Bun.spawn(["git", "diff", "--no-color", `${from}..${to}`, "--"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
   const [out, err, exit] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ])
-  if (exit !== 0) throw new Error(`git diff ${from}..${to} failed: ${err.trim() || `exit ${exit}`}`)
+  if (exit !== 0) {
+    const detail = err.trim() || `exit ${exit}`
+    throw new Error(`git diff ${from}..${to} failed: ${detail}`)
+  }
   return out
 }
 
@@ -199,6 +206,9 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     return out
   }
 
+  // Resolve any requested diff up front so invalid --range arguments fail before paid model stages run.
+  const requestedDiff = options.diff ?? (options.range ? await diffForRange(ctx.root, options.range) : undefined)
+
   const { tree, all, lots, scope } = await timedStage("survey", async () => {
     emit({ type: "stage", stage: "survey", note: "reading the tree" })
     const tree = await survey(ctx.root)
@@ -209,8 +219,9 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   })
 
   const prior = options.resume
-    ? await loadCheckpoint(ctx.root, options.resume, tree, scope, seated, settings, options.lots)
+    ? await loadCheckpoint(ctx.root, options.resume, tree, scope, seated, settings, options.lots, requestedDiff)
     : undefined
+  const diffText = requestedDiff ?? prior?.diff
   const at = prior?.at ?? new Date().toISOString()
   const runId = prior?.runId ?? at.replace(/[:.]/g, "-")
   const store = new CheckpointStore(ctx.root, runId)
@@ -244,6 +255,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
       tree: tree.print,
       scope,
       ...(options.lots !== undefined && { lotsLimit: options.lots }),
+      ...(diffText !== undefined && { diff: diffText }),
       accusers: [...seated],
       settings: pick(settings, ["salt", "lot", "orders", "promises", "doors"]),
       completedStages: [...completedStages],
@@ -314,7 +326,6 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   }
 
   if (seated.includes("gatekeeper")) {
-    const diffText = options.diff ?? (options.range ? await diffForRange(ctx.root, options.range) : undefined)
     doors = await timedStage("doors", () =>
       runDoorsStage({
         ctx,

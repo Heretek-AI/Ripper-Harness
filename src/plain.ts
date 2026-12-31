@@ -64,6 +64,16 @@ function formatFindingEvent(
   ].join(`\n${INDENT}`)
 }
 
+function formatPlaceFinding(f: Extract<Event, { type: "finding" }>["finding"], paint: Paint): string[] {
+  const grade = f.severity ? paint("ash", ` [${f.severity}]`) : ""
+  const hue: Hue = f.state === "proven" ? "blood" : "brass"
+  const out = [`${INDENT}${paint(hue, f.state)} ${f.id} ${f.summary ?? f.accusation.title}${grade}`]
+  if (f.state === "disputed" && f.breaks) {
+    for (const row of formatDisputedClash(f, paint)) out.push(`${INDENT}  ${row}`)
+  }
+  return out
+}
+
 function formatPlaceLines(
   place: Extract<Event, { type: "places" }>["places"][number],
   byId: Map<string, Extract<Event, { type: "finding" }>["finding"]>,
@@ -77,16 +87,11 @@ function formatPlaceLines(
     "ash",
     `(${place.roles.length} ${kindWord}, ${place.seats.length} ${seatWord}: ${place.roles.join(", ")})`,
   )
-  const out = [`${mark("rust", `#${place.rank}`)}${place.file}:${span}  ${agreed}`]
+  const rank = mark("rust", `#${place.rank}`)
+  const out = [`${rank}${place.file}:${span}  ${agreed}`]
   for (const id of place.findingIds) {
     const f = byId.get(id)
-    if (!f || (f.state !== "proven" && f.state !== "disputed")) continue
-    const grade = f.severity ? paint("ash", ` [${f.severity}]`) : ""
-    const hue: Hue = f.state === "proven" ? "blood" : "brass"
-    out.push(`${INDENT}${paint(hue, f.state)} ${f.id} ${f.summary ?? f.accusation.title}${grade}`)
-    if (f.state === "disputed" && f.breaks) {
-      for (const row of formatDisputedClash(f, paint)) out.push(`${INDENT}  ${row}`)
-    }
+    if (f && (f.state === "proven" || f.state === "disputed")) out.push(...formatPlaceFinding(f, paint))
   }
   return out
 }
@@ -102,6 +107,8 @@ function formatPlacesEvent(event: Extract<Event, { type: "places" }>, paint: Pai
   }
   return lines
 }
+
+const BACKING_HUE: Record<"proven" | "cited" | "rust", Hue> = { proven: "verdigris", cited: "bone", rust: "rust" }
 
 export function plainLog(write: (line: string) => void, color: boolean, verbose: boolean): Emit {
   const paint = painter(color)
@@ -171,9 +178,7 @@ export function plainLog(write: (line: string) => void, color: boolean, verbose:
         return
       case "answer":
         for (const s of event.statements)
-          write(
-            `${mark(s.backing === "proven" ? "verdigris" : s.backing === "cited" ? "bone" : "rust", s.backing)}${s.text}\n${INDENT}${paint("ash", s.note)}`,
-          )
+          write(`${mark(BACKING_HUE[s.backing], s.backing)}${s.text}\n${INDENT}${paint("ash", s.note)}`)
         return
       case "reckoning": {
         const { verdict } = event.reckoning

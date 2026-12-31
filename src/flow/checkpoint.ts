@@ -33,6 +33,7 @@ export interface AuditCheckpoint {
   tree: string
   scope: string[]
   lotsLimit?: number
+  diff?: string
   accusers: string[]
   settings: Pick<Settings, "salt" | "lot" | "orders" | "promises" | "doors">
   completedStages: Stage[]
@@ -73,6 +74,7 @@ export async function loadCheckpoint(
   accusers: readonly string[],
   settings: Pick<Settings, "salt" | "lot" | "orders" | "promises" | "doors">,
   lotsLimit?: number,
+  diff?: string,
 ): Promise<AuditCheckpoint> {
   const runId = ref === "latest" ? await latestCheckpointId(root) : ref
   if (!runId) throw new Error("No checkpoint was found in .ripper/runs to resume.")
@@ -96,6 +98,8 @@ export async function loadCheckpoint(
     throw new Error("Scope differs from the checkpoint. Pass the same paths when resuming.")
   if (cp.lotsLimit !== lotsLimit)
     throw new Error("The --lots limit differs from the checkpoint. Pass the same --lots value when resuming.")
+  if (diff !== undefined && cp.diff !== diff)
+    throw new Error("The diff or --range differs from the checkpoint. Pass the same range or omit it when resuming.")
   if (JSON.stringify(cp.accusers) !== JSON.stringify([...accusers]))
     throw new Error("The --seats selection differs from the checkpoint. Pass the same --seats when resuming.")
   if (cp.settings.salt !== settings.salt || cp.settings.lot !== settings.lot)

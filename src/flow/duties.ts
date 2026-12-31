@@ -122,9 +122,9 @@ const oathBrief = (duties: Duty[]): string => {
  * so nobody can put words into the project's mouth.
  */
 export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[]): Promise<Errands> {
-  const settledCodeDecrees = (await Ledger.open(ctx.root)).decrees().filter((d) => d.resolution?.side === "code")
+  const allDecrees = (await Ledger.open(ctx.root)).decrees()
   const all = (await promisesOf(tree, (path) => scope.includes(path))).filter(
-    (said) => !settledCodeDecrees.some((decree) => matchesPromiseDecree(decree, said)),
+    (said) => allDecrees.findLast((decree) => matchesPromiseDecree(decree, said))?.resolution?.side !== "code",
   )
   const { orders, claims } = promisesIn(all, tree, scope)
   const mostOrders = ctx.settings.orders
@@ -331,7 +331,8 @@ function ignoredParamQuestion(item: IgnoredParam): string {
     return `It receives \`${item.param}\` and discards it (\`void ${item.param}\`). Name the line that checks the caller or charge the code.`
   }
   if (item.kind === "missing-peer-param") {
-    return `${item.peers} of ${item.of} sibling entry points receive \`${item.param}\`, and this one does not. Name the line that checks the caller or charge the code.`
+    const target = item.param ? `\`${item.param}\`` : "an identity parameter"
+    return `${item.peers} of ${item.of} sibling entry points receive ${target}, and this one does not. Name the line that checks the caller or charge the code.`
   }
   return `It receives \`${item.param}\` and never uses it. Name the line that checks the caller or charge the code.`
 }
@@ -440,11 +441,13 @@ function briefOf(doors: Door[], duties: Duty[]): string {
     const odd = lacks
       .slice(0, 3)
       .map(({ habit, peers, of }) => `   Of the ${of} hung like this, ${peers} do this and it does not: ${habit}.`)
-    const dropped = ignored.map((item) =>
-      item.kind === "missing-peer-param"
-        ? `   Of ${item.of} peers, ${item.peers} receive \`${item.param}\`, and this handler omits it.`
-        : `   This handler receives \`${item.param}\` (${item.kind}) without using it.`,
-    )
+    const dropped = ignored.map((item) => {
+      if (item.kind !== "missing-peer-param") {
+        return `   This handler receives \`${item.param}\` (${item.kind}) without using it.`
+      }
+      const target = item.param ? `\`${item.param}\`` : "an identity parameter"
+      return `   Of ${item.of} peers, ${item.peers} receive ${target}, and this handler omits it.`
+    })
     const place = `\`${name}\`, hung with ${family} at ${path}:${lines.join("-")}`
     return [place, ...odd, ...dropped, ...asked.map((d) => d.words)].join("\n")
   })

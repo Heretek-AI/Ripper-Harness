@@ -720,7 +720,14 @@ test("arbiter sees the broken promise as a claim, disputed clashes prompt the us
   const askedTexts = nextOaths.errands.flatMap((e) => e.duties.map((d) => d.text))
   expect(askedTexts).not.toContain(disputed!.breaks!.text)
 
-  // Resolving in favour of `promise` prevents a model's `by-design` opinion from re-disputing it in code.
+  // A later `promise` resolution overrides an earlier `code` resolution so the promise is asked again.
+  await decreeCmd.run(s, readArgs(["--resolve", disputed!.id, "promise", "re-enabled"]))
+  const reopenedOaths = await oathErrands(s, await survey(s.root), ["src/session.ts"])
+  const reopenedTexts = reopenedOaths.errands.flatMap((e) => e.duties.map((d) => d.text))
+  expect(reopenedTexts).toContain(disputed!.breaks!.text)
+
+  // Resolving in favour of `promise` prevents a model's `by-design` opinion from re-disputing it in code,
+  // and resolving a finding without `breaks` is rejected as Misuse.
   await using t = await stand({
     arbiter: function* () {
       yield {
@@ -740,4 +747,11 @@ test("arbiter sees the broken promise as a claim, disputed clashes prompt the us
   const afterDecree = await audit(t, { scope: ["src/session.ts"], seats: ["oathbreaker"] })
   const standing = afterDecree.findings.find((f) => f.breaks?.text === toForce.breaks!.text)
   expect(standing?.state).toBe("proven")
+
+  const hunterOnly = await audit(t, { scope: ["src/session.ts"], seats: ["hunter"] })
+  const nonPromise = hunterOnly.findings.find((f) => !f.breaks && (f.state === "proven" || f.state === "disputed"))
+  expect(nonPromise).toBeDefined()
+  await expect(decreeCmd.run(t, readArgs(["--resolve", nonPromise!.id, "promise"]))).rejects.toThrow(
+    /not backed by a project promise/,
+  )
 }, 15_000)

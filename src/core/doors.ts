@@ -3,9 +3,9 @@
 // A tool that an agent calls, a command, a route, a hook. No model takes part. Doors that are hung the same way
 // are compared, because a check that most of them have and one lacks is the kind of defect that cannot be seen
 // by looking at the one: there is no wrong line in it.
-import { IDENTITY_PARAM, IDENTITY_TYPE } from "./guards.ts"
-import { CODE, familyOf, lex } from "./lex.ts"
-import { bare, field, isFunction, isNode, type Node, nameOf, nodesIn, syntaxOf, walk } from "./syntax.ts"
+import { IDENTITY_TYPE, isIdentityParamName } from "./guards.ts"
+import { CODE, type Family, familyOf, lex } from "./lex.ts"
+import { bare, childrenOf, field, isFunction, isNode, type Node, nameOf, nodesIn, syntaxOf, walk } from "./syntax.ts"
 import { lineAt } from "./veil.ts"
 
 export interface IgnoredParam {
@@ -78,13 +78,17 @@ function peerMissingIdentityParam(door: Door, peers: Door[]): IgnoredParam | und
   if (peers.length < PARAM_FAMILY || (door.identityParams?.length ?? 0) > 0) return undefined
   const withParam = peers.filter((peer) => (peer.identityParams?.length ?? 0) > 0)
   if (withParam.length / peers.length < RULE) return undefined
-  const counts = Map.groupBy(
-    withParam.flatMap((peer) => peer.identityParams ?? []),
-    (name) => name,
-  )
-  const top = [...counts].toSorted((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0]
+  const counts = new Map<string, number>()
+  for (const peer of withParam) {
+    for (const name of new Set(peer.identityParams ?? [])) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const top = [...counts].toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]
   if (!top) return undefined
-  return { param: top[0], kind: "missing-peer-param", peers: withParam.length, of: peers.length }
+  // Only attribute the count to a single parameter name when that name itself meets the peer rule.
+  if (top[1] / peers.length >= RULE) {
+    return { param: top[0], kind: "missing-peer-param", peers: top[1], of: peers.length }
+  }
+  return { param: "", kind: "missing-peer-param", peers: withParam.length, of: peers.length }
 }
 
 /** Fills in what each door lacks. Families run across files, so this needs all doors of the project. */
@@ -252,19 +256,28 @@ function described(
 
 const nth = (i: number) => ["first", "second", "third", "fourth"][i] ?? `${i + 1}th`
 
-function markSkippedKey(node: Node, skipNodes: Set<Node>): void {
-  if (
-    (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-    field(node, "computed") === false
-  ) {
-    const prop = field(node, "property")
-    if (isNode(prop)) skipNodes.add(prop)
-    return
-  }
-  if (node.type === "ObjectProperty" && field(node, "shorthand") !== true && field(node, "computed") === false) {
-    const key = field(node, "key")
-    if (isNode(key)) skipNodes.add(key)
-  }
+const TS_EXPR_WRAPPER = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "TSTypeCastExpression",
+])
+
+const NESTED_FN = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+])
+
+interface BodyUses {
+  used: Set<string>
+  voided: Set<string>
+  calls: Set<string>
 }
 
 function discardedIdent(node: Node): string | undefined {
@@ -279,60 +292,247 @@ function discardedIdent(node: Node): string | undefined {
   return undefined
 }
 
-/** Collects genuine identifier reads, explicitly voided/discarded identifiers, and function calls. */
-function collectBodyUses(body: Node): { used: Set<string>; voided: Set<string>; calls: Set<string> } {
-  const used = new Set<string>()
-  const voided = new Set<string>()
-  const calls = new Set<string>()
-  const skipNodes = new Set<Node>()
-
-  walk(body, (node) => {
-    if (skipNodes.has(node) || node.type.startsWith("TS")) return false
-    const thrownAway = discardedIdent(node)
-    if (thrownAway) {
-      voided.add(thrownAway)
-      return false
+function collectBindingNames(node: unknown, out: string[]): void {
+  if (!isNode(node)) return
+  if (node.type === "Identifier") {
+    out.push(String(field(node, "name")))
+    return
+  }
+  if (node.type === "AssignmentPattern") {
+    collectBindingNames(field(node, "left"), out)
+    return
+  }
+  if (node.type === "RestElement") {
+    collectBindingNames(field(node, "argument"), out)
+    return
+  }
+  if (node.type === "TSParameterProperty") {
+    collectBindingNames(field(node, "parameter"), out)
+    return
+  }
+  if (node.type === "ArrayPattern") {
+    for (const elem of nodesIn(field(node, "elements"))) collectBindingNames(elem, out)
+    return
+  }
+  if (node.type === "ObjectPattern") {
+    for (const prop of nodesIn(field(node, "properties"))) {
+      collectBindingNames(field(prop, prop.type === "RestElement" ? "argument" : "value"), out)
     }
-    markSkippedKey(node, skipNodes)
-    if (node.type === "Identifier") used.add(String(field(node, "name")))
-    if (/^(Optional)?CallExpression$/.test(node.type)) calls.add(callOf(node).callee.split(".").at(-1)!)
-    return true
-  })
-  return { used, voided, calls }
+  }
 }
 
-function hasIdentityType(param: Node): boolean {
-  let matched = false
-  const ann = field(param, "typeAnnotation")
-  if (!isNode(ann)) return false
-  walk(ann, (node) => {
-    if (node.type === "Identifier" && IDENTITY_TYPE.test(String(field(node, "name")))) matched = true
+function boundParamNames(param: Node): string[] {
+  const names: string[] = []
+  collectBindingNames(param, names)
+  return names
+}
+
+function addBindings(node: unknown, scope: Set<string>): void {
+  const names: string[] = []
+  collectBindingNames(node, names)
+  for (const name of names) scope.add(name)
+}
+
+function visitPatternDefaults(node: unknown, shadowed: ReadonlySet<string>, out: BodyUses): void {
+  if (!isNode(node)) return
+  if (node.type === "AssignmentPattern") {
+    visitExpr(field(node, "right"), shadowed, out)
+    visitPatternDefaults(field(node, "left"), shadowed, out)
+    return
+  }
+  if (node.type === "RestElement") {
+    visitPatternDefaults(field(node, "argument"), shadowed, out)
+    return
+  }
+  if (node.type === "TSParameterProperty") {
+    visitPatternDefaults(field(node, "parameter"), shadowed, out)
+    return
+  }
+  if (node.type === "ArrayPattern") {
+    for (const elem of nodesIn(field(node, "elements"))) visitPatternDefaults(elem, shadowed, out)
+    return
+  }
+  if (node.type === "ObjectPattern") {
+    for (const prop of nodesIn(field(node, "properties"))) {
+      if (prop.type === "ObjectProperty") {
+        if (field(prop, "computed") === true) visitExpr(field(prop, "key"), shadowed, out)
+        visitPatternDefaults(field(prop, "value"), shadowed, out)
+      } else {
+        visitPatternDefaults(field(prop, "argument"), shadowed, out)
+      }
+    }
+  }
+}
+
+function visitVarDecl(declNode: Node, scope: Set<string>, out: BodyUses): void {
+  for (const decl of nodesIn(field(declNode, "declarations"))) {
+    visitExpr(field(decl, "init"), scope, out)
+    visitPatternDefaults(field(decl, "id"), scope, out)
+    addBindings(field(decl, "id"), scope)
+  }
+}
+
+function visitStatements(stmts: readonly Node[], scope: Set<string>, out: BodyUses): void {
+  for (const stmt of stmts) {
+    if (stmt.type === "FunctionDeclaration") addBindings(field(stmt, "id"), scope)
+  }
+  for (const stmt of stmts) {
+    if (stmt.type === "VariableDeclaration") {
+      visitVarDecl(stmt, scope, out)
+    } else if (stmt.type === "ClassDeclaration") {
+      addBindings(field(stmt, "id"), scope)
+      visitClass(stmt, scope, out)
+    } else {
+      visitExpr(stmt, scope, out)
+    }
+  }
+}
+
+function visitClass(node: Node, shadowed: ReadonlySet<string>, out: BodyUses): void {
+  visitExpr(field(node, "superClass"), shadowed, out)
+  const inner = new Set(shadowed)
+  if (node.type === "ClassExpression") addBindings(field(node, "id"), inner)
+  visitExpr(field(node, "body"), inner, out)
+}
+
+function visitNestedFn(node: Node, shadowed: ReadonlySet<string>, out: BodyUses): void {
+  if ((node.type === "ObjectMethod" || node.type === "ClassMethod") && field(node, "computed") === true) {
+    visitExpr(field(node, "key"), shadowed, out)
+  }
+  const inner = new Set(shadowed)
+  if (node.type === "FunctionExpression") addBindings(field(node, "id"), inner)
+  for (const param of nodesIn(field(node, "params"))) {
+    visitPatternDefaults(param, inner, out)
+    addBindings(param, inner)
+  }
+  visitExpr(field(node, "body"), inner, out)
+}
+
+function visitLoopOrCatch(node: Node, shadowed: ReadonlySet<string>, out: BodyUses): void {
+  const inner = new Set(shadowed)
+  if (node.type === "CatchClause") {
+    const param = field(node, "param")
+    visitPatternDefaults(param, inner, out)
+    addBindings(param, inner)
+    visitExpr(field(node, "body"), inner, out)
+    return
+  }
+  if (node.type === "ForStatement") {
+    const init = field(node, "init")
+    if (isNode(init) && init.type === "VariableDeclaration") visitVarDecl(init, inner, out)
+    else visitExpr(init, inner, out)
+    visitExpr(field(node, "test"), inner, out)
+    visitExpr(field(node, "update"), inner, out)
+    visitExpr(field(node, "body"), inner, out)
+    return
+  }
+  visitExpr(field(node, "right"), shadowed, out)
+  const left = field(node, "left")
+  if (isNode(left) && left.type === "VariableDeclaration") visitVarDecl(left, inner, out)
+  else visitExpr(left, inner, out)
+  visitExpr(field(node, "body"), inner, out)
+}
+
+function visitPropertyOrMember(node: Node, shadowed: ReadonlySet<string>, out: BodyUses): boolean {
+  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
+    visitExpr(field(node, "object"), shadowed, out)
+    if (field(node, "computed") === true) visitExpr(field(node, "property"), shadowed, out)
     return true
-  })
-  return matched
+  }
+  if (node.type === "ObjectProperty" || node.type === "ClassProperty" || node.type === "PropertyDefinition") {
+    if (field(node, "computed") === true) visitExpr(field(node, "key"), shadowed, out)
+    visitExpr(field(node, "value"), shadowed, out)
+    return true
+  }
+  if (node.type === "LabeledStatement") {
+    visitExpr(field(node, "body"), shadowed, out)
+    return true
+  }
+  return node.type === "BreakStatement" || node.type === "ContinueStatement"
+}
+
+function visitScoped(node: Node, shadowed: ReadonlySet<string>, out: BodyUses): boolean {
+  if (NESTED_FN.has(node.type)) {
+    visitNestedFn(node, shadowed, out)
+    return true
+  }
+  if (node.type === "BlockStatement") {
+    visitStatements(nodesIn(field(node, "body")), new Set(shadowed), out)
+    return true
+  }
+  if (
+    node.type === "CatchClause" ||
+    node.type === "ForStatement" ||
+    node.type === "ForInStatement" ||
+    node.type === "ForOfStatement"
+  ) {
+    visitLoopOrCatch(node, shadowed, out)
+    return true
+  }
+  if (node.type === "SwitchStatement") {
+    visitExpr(field(node, "discriminant"), shadowed, out)
+    const scope = new Set(shadowed)
+    for (const item of nodesIn(field(node, "cases"))) {
+      visitExpr(field(item, "test"), scope, out)
+      visitStatements(nodesIn(field(item, "consequent")), scope, out)
+    }
+    return true
+  }
+  if (node.type === "ClassExpression" || node.type === "ClassDeclaration") {
+    visitClass(node, shadowed, out)
+    return true
+  }
+  return false
+}
+
+function visitExpr(value: unknown, shadowed: ReadonlySet<string>, out: BodyUses): void {
+  if (!isNode(value)) return
+  if (TS_EXPR_WRAPPER.has(value.type)) {
+    visitExpr(field(value, "expression"), shadowed, out)
+    return
+  }
+  if (value.type.startsWith("TS")) return
+  const thrownAway = discardedIdent(value)
+  if (thrownAway) {
+    if (!shadowed.has(thrownAway)) out.voided.add(thrownAway)
+    return
+  }
+  if (value.type === "Identifier") {
+    const name = String(field(value, "name"))
+    if (!shadowed.has(name)) out.used.add(name)
+    return
+  }
+  if (/^(Optional)?CallExpression$/.test(value.type)) out.calls.add(callOf(value).callee.split(".").at(-1)!)
+  if (visitScoped(value, shadowed, out) || visitPropertyOrMember(value, shadowed, out)) return
+  for (const child of childrenOf(value)) visitExpr(child, shadowed, out)
+}
+
+/** Collects genuine identifier reads bound to handler params, discarded identifiers, and function calls. */
+function collectBodyUses(handler: Node): BodyUses {
+  const out: BodyUses = { used: new Set(), voided: new Set(), calls: new Set() }
+  const empty = new Set<string>()
+  for (const param of nodesIn(field(handler, "params"))) visitPatternDefaults(param, empty, out)
+  visitExpr(field(handler, "body"), empty, out)
+  return out
 }
 
 function unwrapParam(param: Node): unknown {
   if (param.type === "AssignmentPattern") return field(param, "left")
   if (param.type === "RestElement") return field(param, "argument")
+  if (param.type === "TSParameterProperty") return field(param, "parameter")
   return param
 }
 
-function boundParamNames(param: Node): string[] {
+function hasIdentityType(param: Node): boolean {
   const target = unwrapParam(param)
-  if (!isNode(target)) return []
-  const names: string[] = []
-  const skipKeys = new Set<Node>()
-  walk(target, (node) => {
-    if (skipKeys.has(node) || node.type.startsWith("TS")) return false
-    if (node.type === "ObjectProperty" && field(node, "shorthand") !== true) {
-      const key = field(node, "key")
-      if (isNode(key)) skipKeys.add(key)
-    }
-    if (node.type === "Identifier") names.push(String(field(node, "name")))
+  const ann = field(param, "typeAnnotation") ?? (isNode(target) ? field(target, "typeAnnotation") : undefined)
+  if (!isNode(ann)) return false
+  let matched = false
+  walk(ann, (node) => {
+    if (node.type === "Identifier" && IDENTITY_TYPE.test(String(field(node, "name")))) matched = true
     return true
   })
-  return names
+  return matched
 }
 
 function recordParamUsage(
@@ -345,7 +545,7 @@ function recordParamUsage(
   const names = boundParamNames(param)
   const typedIdentity = hasIdentityType(param)
   for (const name of names) {
-    if (!IDENTITY_PARAM.test(name) && !typedIdentity) continue
+    if (!isIdentityParamName(name) && !typedIdentity) continue
     identityParams.push(name)
     if (!used.has(name)) ignored.push({ param: name, kind: voided.has(name) ? "voided" : "unused" })
   }
@@ -355,10 +555,7 @@ function recordParamUsage(
 /** Which arguments a handler genuinely uses, which identity parameters it discards, and what it calls. */
 function analyzeHandler(handler: Node | undefined, called: string): HandlerAnalysis {
   if (!handler) return { habits: [], ignored: [], identityParams: [] }
-  const body = field(handler, "body")
-  const { used, voided, calls } = isNode(body)
-    ? collectBodyUses(body)
-    : { used: new Set<string>(), voided: new Set<string>(), calls: new Set<string>() }
+  const { used, voided, calls } = collectBodyUses(handler)
 
   const habits: string[] = []
   const ignored: IgnoredParam[] = []
@@ -375,6 +572,8 @@ function analyzeHandler(handler: Node | undefined, called: string): HandlerAnaly
 
 const VERBS =
   /^(Handle|HandleFunc|Register\w*|AddTool|AddCommand|add_url_rule|add_command|On|Subscribe|command|tool|hook)$/
+const GO_FUNC = /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/
+const VOID_STATEMENT = /^(?:_\s*=\s*([A-Za-z_]\w*)|del\s+([A-Za-z_]\w*))$/
 
 /** Go, Python and the rest, by the shape of the lines: `mux.HandleFunc("/x", h)`, `@app.route("/x")`, `Use: "x"`. */
 function hungElsewhere(path: string, text: string): Door[] {
@@ -386,23 +585,89 @@ function hungElsewhere(path: string, text: string): Door[] {
 
 const overlap = (a: Door, b: Door) => a.lines[0] <= b.lines[1] && b.lines[0] <= a.lines[1]
 
-function extractBlockBody(lines: string[], headerEnd: number, isPython: boolean): string {
-  const header = lines[headerEnd] ?? ""
-  const baseIndent = /^[ \t]*/.exec(header)![0].length
+function scanBracesOnLine(
+  row: string,
+  startCol: number,
+  braces: number,
+): { text: string; braces: number; closed: boolean } {
+  let depth = braces
+  for (let c = startCol; c < row.length; c++) {
+    if (row[c] === "{") depth++
+    else if (row[c] === "}" && --depth === 0) return { text: row.slice(startCol, c), braces: 0, closed: true }
+  }
+  return { text: row.slice(startCol), braces: depth, closed: false }
+}
+
+function extractBraceBody(lines: string[], headerEnd: number, openCol: number): string {
   const collected: string[] = []
-  let braces = (header.match(/\{/g)?.length ?? 0) - (header.match(/\}/g)?.length ?? 0)
+  let braces = 0
+  if (openCol !== -1) {
+    const first = scanBracesOnLine(lines[headerEnd] ?? "", openCol + 1, 1)
+    collected.push(first.text)
+    if (first.closed) return collected.join("\n")
+    braces = first.braces
+  }
   for (let i = headerEnd + 1; i < Math.min(lines.length, headerEnd + 120); i++) {
     const row = lines[i]!
-    if (isPython) {
-      if (row.trim() && /^[ \t]*/.exec(row)![0].length <= baseIndent) break
-      collected.push(row)
-    } else {
-      collected.push(row)
-      braces += (row.match(/\{/g)?.length ?? 0) - (row.match(/\}/g)?.length ?? 0)
-      if (braces <= 0) break
+    const startCol = braces === 0 ? row.indexOf("{") + 1 : 0
+    if (braces === 0 && startCol === 0) {
+      if (row.trim()) break
+      continue
     }
+    const step = scanBracesOnLine(row, startCol, braces === 0 ? 1 : braces)
+    collected.push(step.text)
+    braces = step.braces
+    if (step.closed) break
   }
   return collected.join("\n")
+}
+
+function extractBlockBody(
+  lines: string[],
+  headerStart: number,
+  headerEnd: number,
+  openCol: number,
+  isPython: boolean,
+): string {
+  if (!isPython) return extractBraceBody(lines, headerEnd, openCol)
+  const header = lines[headerEnd] ?? ""
+  if (openCol !== -1 && header.slice(openCol + 1).trim()) return header.slice(openCol + 1)
+  const baseIndent = /^[ \t]*/.exec(lines[headerStart] ?? "")![0].length
+  const collected: string[] = []
+  for (let i = headerEnd + 1; i < Math.min(lines.length, headerEnd + 120); i++) {
+    const row = lines[i]!
+    if (row.trim() && /^[ \t]*/.exec(row)![0].length <= baseIndent) break
+    collected.push(row)
+  }
+  return collected.join("\n")
+}
+
+function codeOnly(text: string, family: Family): string {
+  const { zones } = lex(text, family)
+  let out = ""
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    out += zones[i] === CODE || ch === "\n" ? ch : " "
+  }
+  return out
+}
+
+function signatureParamsSlice(signature: string): string {
+  let start = signature.indexOf("(")
+  if (start === -1) return ""
+  // Skip Go method receivers like `func (s *Server) handle(ctx context.Context)`.
+  if (/^func\s*\(/.test(signature.trimStart())) {
+    const receiverEnd = signature.indexOf(")", start + 1)
+    if (receiverEnd === -1) return ""
+    start = signature.indexOf("(", receiverEnd + 1)
+    if (start === -1) return ""
+  }
+  let depth = 0
+  for (let i = start; i < signature.length; i++) {
+    if (signature[i] === "(") depth++
+    else if (signature[i] === ")" && --depth === 0) return signature.slice(start + 1, i)
+  }
+  return signature.slice(start + 1)
 }
 
 function parseRawParam(raw: string): { name: string; type: string } | undefined {
@@ -418,20 +683,32 @@ function parseRawParam(raw: string): { name: string; type: string } | undefined 
   return { name, type: type.trim() || tokens.slice(1).join(" ") }
 }
 
-function inspectSignatureBody(signature: string, body: string): { ignored: IgnoredParam[]; identityParams: string[] } {
-  const paren = /\(([\s\S]*)\)/.exec(signature)?.[1] ?? ""
+function inspectSignatureBody(
+  signature: string,
+  body: string,
+  family: Family,
+): { ignored: IgnoredParam[]; identityParams: string[] } {
+  const paren = signatureParamsSlice(signature)
   const ignored: IgnoredParam[] = []
   const identityParams: string[] = []
-  const cleanedBody = body.replace(/^\s*(?:_\s*=\s*\w+|del\s+\w+)\s*$/gm, "")
+  // Mask comments and string literals before checking whether the handler genuinely references a parameter.
+  const masked = codeOnly(body, family)
+  const voidedNames = new Set<string>()
+  const activeLines: string[] = []
+  for (const row of masked.split("\n")) {
+    const m = VOID_STATEMENT.exec(row.trim())
+    if (m) voidedNames.add((m[1] ?? m[2])!)
+    else activeLines.push(row)
+  }
+  const usedNames = new Set(activeLines.join("\n").match(/\b[A-Za-z_]\w*\b/g) ?? [])
 
   for (const raw of paren.split(",")) {
     const parsed = parseRawParam(raw)
     if (!parsed) continue
-    if (!IDENTITY_PARAM.test(parsed.name) && !IDENTITY_TYPE.test(parsed.type)) continue
+    if (!isIdentityParamName(parsed.name) && !IDENTITY_TYPE.test(parsed.type)) continue
     identityParams.push(parsed.name)
-    const isVoided = new RegExp(`(?:^|\\n)\\s*(?:_\\s*=\\s*${parsed.name}|del\\s+${parsed.name})\\b`).test(body)
-    if (!new RegExp(`\\b${parsed.name}\\b`).test(cleanedBody)) {
-      ignored.push({ param: parsed.name, kind: isVoided ? "voided" : "unused" })
+    if (!usedNames.has(parsed.name)) {
+      ignored.push({ param: parsed.name, kind: voidedNames.has(parsed.name) ? "voided" : "unused" })
     }
   }
   return { ignored, identityParams }
@@ -440,11 +717,11 @@ function inspectSignatureBody(signature: string, body: string): { ignored: Ignor
 function inspectNamedGoHandler(lines: string[], rest: string): { ignored: IgnoredParam[]; identityParams: string[] } {
   const handlerName = /\b([A-Za-z_]\w*)\s*\)/.exec(rest)?.[1]
   if (!handlerName) return { ignored: [], identityParams: [] }
-  const idx = lines.findIndex((row) => new RegExp(`^func\\s+(?:\\([^)]*\\)\\s*)?${handlerName}\\s*\\(`).test(row))
+  const idx = lines.findIndex((row) => GO_FUNC.exec(row)?.[1] === handlerName)
   if (idx === -1) return { ignored: [], identityParams: [] }
-  const signature = signatureAt(lines, idx)
-  const body = extractBlockBody(lines, idx, false)
-  return inspectSignatureBody(signature, body)
+  const { signature, headerEnd, openCol } = signatureSpan(lines, idx, false)
+  const body = extractBlockBody(lines, idx, headerEnd, openCol, false)
+  return inspectSignatureBody(signature, body, "c")
 }
 
 function hungByCall(path: string, text: string): Door[] {
@@ -481,7 +758,8 @@ const MARKS = /^(route|get|post|put|delete|patch|command|tool|prompt|resource|ta
 function hungByMark(path: string, text: string): Door[] {
   const doors: Door[] = []
   const lines = text.split("\n")
-  const isPython = familyOf(path) === "python"
+  const family = familyOf(path)!
+  const isPython = family === "python"
   for (const [i, line] of lines.entries()) {
     const kind = markOn(line)?.split(".").at(-1)
     if (!kind || !MARKS.test(kind)) continue
@@ -489,10 +767,9 @@ function hungByMark(path: string, text: string): Door[] {
     while (from > 0 && markOn(lines[from - 1]!)) from--
     let to = i
     while (to + 1 < lines.length && (markOn(lines[to]!) || /^\s*(\)|$)/.test(lines[to]!))) to++
-    const signature = signatureAt(lines, to)
-    const headerEnd = Math.min(lines.length - 1, to + signature.split("\n").length - 1)
-    const body = extractBlockBody(lines, headerEnd, isPython)
-    const paramCheck = inspectSignatureBody(signature, body)
+    const { signature, headerEnd, openCol } = signatureSpan(lines, to, isPython)
+    const body = extractBlockBody(lines, to, headerEnd, openCol, isPython)
+    const paramCheck = inspectSignatureBody(signature, body, family)
     const door: Door = {
       name:
         /^\s*[@#]\[?[\w.]+\(?\s*["']([^"']*)["']/.exec(line)?.[1] ??
@@ -519,9 +796,37 @@ function hungByMark(path: string, text: string): Door[] {
   return doors
 }
 
-/** What is declared from this line on, up to where its body starts. */
-function signatureAt(lines: string[], at: number): string {
-  const head = lines.slice(at, at + 6)
-  const opens = head.slice(0, -1).findIndex((line) => /[{:]$/.test(line.trimEnd()))
-  return (opens === -1 ? head : head.slice(0, opens + 1)).join("\n").replace(/[{:]\s*$/, "")
+/** What is declared from `at` up to where its body starts, along with the line and column of the body opener. */
+function signatureSpan(
+  lines: string[],
+  at: number,
+  isPython: boolean,
+): { signature: string; headerEnd: number; openCol: number } {
+  const limit = Math.min(lines.length, at + 25)
+  const opener = isPython ? ":" : "{"
+  let parenDepth = 0
+  let sawOpen = false
+  for (let i = at; i < limit; i++) {
+    const row = lines[i]!
+    for (let c = 0; c < row.length; c++) {
+      if (row[c] === "(") {
+        parenDepth++
+        sawOpen = true
+      } else if (row[c] === ")" && parenDepth > 0) {
+        parenDepth--
+      } else if (sawOpen && parenDepth === 0 && row[c] === opener) {
+        const head = [...lines.slice(at, i), row.slice(0, c)].join("\n")
+        return { signature: head, headerEnd: i, openCol: c }
+      }
+    }
+  }
+  const fallbackEnd = Math.min(lines.length - 1, at + 5)
+  return {
+    signature: lines
+      .slice(at, fallbackEnd + 1)
+      .join("\n")
+      .replace(/[{:]\s*$/, ""),
+    headerEnd: fallbackEnd,
+    openCol: -1,
+  }
 }
