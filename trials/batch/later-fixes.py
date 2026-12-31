@@ -33,6 +33,17 @@ def strip_duration(text: str) -> str:
     return text
 
 
+FALLBACK_PATH = "/root/.bun/bin:/opt/node22/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def find_go() -> str:
+    found = shutil.which("go")
+    path = os.path.abspath(found) if found else "/usr/local/go/bin/go"
+    if path == "/mnt" or path.startswith("/mnt/"):
+        raise SystemExit(f"Go binary {path} is under /mnt, which the sandbox masks with tmpfs.")
+    return path
+
+
 def build_configs(suite: Path) -> dict[str, dict]:
     s = str(suite)
     return {
@@ -64,7 +75,7 @@ def build_configs(suite: Path) -> dict[str, dict]:
             "src": lambda f: f.endswith(".go") and not f.endswith(GO_TEST_SUFFIX),
             "test": lambda f: f.endswith(GO_TEST_SUFFIX) or "/testdata/" in f,
             "run": lambda f: f.endswith(GO_TEST_SUFFIX),
-            "cmd": lambda fs: [shutil.which("go") or "go", "test", "-count=1", "-timeout", "80s", *sorted({"./" + os.path.dirname(f) for f in fs})],
+            "cmd": lambda fs: [find_go(), "test", "-count=1", "-timeout", "80s", *sorted({"./" + os.path.dirname(f) for f in fs})],
             "env": {"GOPATH": f"{s}/gopath", "GOCACHE": f"{s}/gocache", "GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
             "fails": lambda o: GO_FAIL_RE.findall(o),
             "broken": lambda o: "[build failed]" in o or "[setup failed]" in o,
@@ -107,7 +118,7 @@ def run_tests(suite: Path, wt: Path, files: list[str], worker_id: int, cfg: dict
     env = {
         "HOME": str(home),
         "TMPDIR": str(home / "tmp"),
-        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "PATH": f"{os.environ['PATH']}:{FALLBACK_PATH}" if os.environ.get("PATH") else FALLBACK_PATH,
         "CI": "1",
         "NO_COLOR": "1",
         **cfg["env"],
