@@ -21,7 +21,7 @@ export async function plant(
   count: number,
   seed: string,
   turns: DefectKind[][] = TURNS,
-  avoid: readonly Defect[] = [],
+  avoid: readonly Pick<Defect, "file" | "line">[] = [],
 ): Promise<Planted[]> {
   const chosen: Defect[] = []
   const texts = await Promise.all(

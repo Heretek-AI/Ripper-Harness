@@ -22,27 +22,83 @@ export interface Bill extends Usage {
   cost?: number
 }
 
+/** Measured duration, turns and spend of one seat, so slow seats and turn exhaustion are visible. */
+export interface SeatMetrics {
+  seat: string
+  role: SeatName
+  model: string
+  effort?: string
+  startedAt: string
+  ms: number
+  turns: number
+  maxTurns: number
+  end: SeatEnd
+  /** True when the seat used every turn it was given without closing. */
+  exhausted: boolean
+  usage: Usage
+  cost?: number
+}
+
 const STRIKES = 6
 
 export class Budget {
-  spent = 0
-  dollars = 0
+  private _spent = 0
+  private _dollars = 0
   /** Seats in a row that ended because their model could not be reached, by model: another one may be well. */
-  private readonly strikes = new Map<string, number>()
-  readonly bills = new Map<SeatName, Bill>()
+  private readonly strikes: Map<string, number>
+  readonly bills: Map<SeatName, Bill>
+  readonly seats: SeatMetrics[]
+  private readonly parent?: Budget
   constructor(
     readonly limit: number,
     private readonly prices: Record<string, Price> = {},
-    private readonly spend = Number.POSITIVE_INFINITY,
-  ) {}
-  add(usage: Usage, role: SeatName, { id, effort }: Model): void {
+    readonly spend = Number.POSITIVE_INFINITY,
+    parent?: Budget,
+  ) {
+    this.parent = parent
+    this.strikes = parent ? parent.strikes : new Map()
+    this.bills = parent ? parent.bills : new Map()
+    this.seats = parent ? parent.seats : []
+  }
+  get spent(): number {
+    return this.parent ? this.parent.spent : this._spent
+  }
+  set spent(value: number) {
+    if (this.parent) this.parent.spent = value
+    else this._spent = value
+  }
+  get dollars(): number {
+    return this.parent ? this.parent.dollars : this._dollars
+  }
+  set dollars(value: number) {
+    if (this.parent) this.parent.dollars = value
+    else this._dollars = value
+  }
+  /**
+   * Returns a view that shares the same ledger and bills but stops earlier,
+   * so a share of the budget stays available for a later stage such as arbitration.
+   */
+  holdBack(share: number): Budget {
+    if (share <= 0) return this
+    const cap = (total: number, used: number) => {
+      if (!Number.isFinite(total)) return total
+      const byTotal = total * (1 - share)
+      // If earlier stages already crossed (1 - share), still hold back a share of what remains
+      // so the current stage can make progress without starving the stage after it.
+      return used < byTotal ? byTotal : used + Math.max(0, total - used) * (1 - share)
+    }
+    return new Budget(cap(this.limit, this.spent), this.prices, cap(this.spend, this.dollars), this)
+  }
+  add(usage: Usage, role: SeatName, model: Model): number | undefined {
+    if (this.parent) return this.parent.add(usage, role, model)
+    const { id, effort } = model
     // Cached input is billed at a fraction, so it counts for a tenth.
     this.strikes.delete(id)
-    this.spent += usage.input + usage.output + usage.cached / 10
+    this._spent += usage.input + usage.output + usage.cached / 10
     const price = this.prices[id]
     const cost =
       price && (usage.input * price.input + usage.cached * price.cached + usage.output * price.output) / 1_000_000
-    this.dollars += cost ?? 0
+    this._dollars += cost ?? 0
     const fresh = { model: id, ...(effort && { effort }), turns: 0, input: 0, cached: 0, output: 0 }
     const bill: Bill = this.bills.get(role) ?? fresh
     bill.turns++
@@ -51,6 +107,11 @@ export class Budget {
     bill.output += usage.output
     if (cost !== undefined) bill.cost = (bill.cost ?? 0) + cost
     this.bills.set(role, bill)
+    return cost
+  }
+  /** Records one finished seat's duration and turn count on the root budget. */
+  recordSeat(metrics: SeatMetrics): void {
+    this.seats.push(metrics)
   }
   /** A seat was lost to its model. */
   strike({ id }: Model): void {
@@ -62,11 +123,19 @@ export class Budget {
     return strikes >= STRIKES ? `${id} failed ${strikes} seats in a row` : undefined
   }
   get gone(): boolean {
-    return this.spent >= this.limit || this.dollars >= this.spend
+    return (this.parent?.gone ?? false) || this.spent >= this.limit || this.dollars >= this.spend
   }
   /** Which limit it was. */
   get why(): string {
-    return this.dollars >= this.spend ? `the limit of $${this.spend} is reached` : "the token budget ran out"
+    if (this.parent?.gone) return this.parent.why
+    if (this.dollars >= this.spend) {
+      return this.parent
+        ? `the proving share of $${this.parent.spend} is reached, keeping the rest for arbitration`
+        : `the limit of $${this.spend} is reached`
+    }
+    return this.parent
+      ? "the proving share of the token budget is reached, keeping the rest for arbitration"
+      : "the token budget ran out"
   }
 }
 
@@ -91,8 +160,29 @@ const REMIND_AT = new Set([20, 10, 4])
 export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
   const { seat, role, model, tools, budget, signal, emit } = options
   const maxTurns = options.maxTurns ?? 60
+  const startedAt = new Date().toISOString()
+  const started = performance.now()
+  let turns = 0
+  const used: Usage = { input: 0, cached: 0, output: 0 }
+  let seatCost: number | undefined
   const finish = (end: SeatEnd, note: string): SeatEnd => {
-    emit({ type: "seat", seat, role, state: end === "closed" ? "closed" : "failed", note })
+    const ms = Math.round(performance.now() - started)
+    const exhausted = end === "spent" && turns >= maxTurns && !budget.gone
+    budget.recordSeat({
+      seat,
+      role,
+      model: model.id,
+      ...(model.effort && { effort: model.effort }),
+      startedAt,
+      ms,
+      turns,
+      maxTurns,
+      end,
+      exhausted,
+      usage: { ...used },
+      ...(seatCost !== undefined && { cost: seatCost }),
+    })
+    emit({ type: "seat", seat, role, state: end === "closed" ? "closed" : "failed", note, ms, turns })
     return end
   }
   emit({ type: "seat", seat, role, state: "open", note: model.id })
@@ -112,7 +202,12 @@ export async function runSeat(options: SeatOptions): Promise<SeatEnd> {
       `${options.brief}\n\nYou have ${maxTurns} turns. One turn can hold several tool calls.`,
     )
     for (let n = 1; ; n++) {
-      budget.add(turn.usage, role, model)
+      turns = n
+      const cost = budget.add(turn.usage, role, model)
+      used.input += turn.usage.input
+      used.cached += turn.usage.cached
+      used.output += turn.usage.output
+      if (cost !== undefined) seatCost = (seatCost ?? 0) + cost
       emit({ type: "usage", usage: turn.usage, model: model.id })
       if (turn.stop === "refused") return finish("refused", "the provider's safety filter stopped it")
       // What a turn asked for is paid for, so it is carried out before anybody looks at the budget.

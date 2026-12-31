@@ -55,6 +55,8 @@ export interface Settings {
   tokens: number
   /** Hard limit in dollars for one run. Needs a price for every model that is used. */
   spend?: number
+  /** Share of the budget held back from proving so the arbiter still gives second opinions (0 to under 0.5). */
+  reserve: number
   prices: Record<string, Price>
   /** Agents working at once. */
   parallel: number
@@ -89,6 +91,7 @@ const BUILT_IN: Record<string, Provider> = {
 const DEFAULTS: Settings = {
   seats: {},
   tokens: 4_000_000,
+  reserve: 0.15,
   prices: {},
   parallel: 4,
   salt: 2,
@@ -132,6 +135,8 @@ export async function loadSettings(root: string): Promise<Settings> {
       throw new Error(`"${name}" has to be a whole number of at least ${least}, not ${JSON.stringify(settings[name])}.`)
   if (settings.spend !== undefined && (!Number.isFinite(settings.spend) || settings.spend <= 0))
     throw new Error(`"spend" has to be a number of dollars above 0, not ${JSON.stringify(settings.spend)}.`)
+  if (!Number.isFinite(settings.reserve) || settings.reserve < 0 || settings.reserve >= 0.5)
+    throw new Error(`"reserve" has to be a number from 0 to under 0.5, not ${JSON.stringify(settings.reserve)}.`)
   for (const [id, p] of Object.entries(settings.prices))
     if (!p || !(["input", "cached", "output"] as const).every((k) => Number.isFinite(p[k]) && p[k] >= 0))
       throw new Error(`"prices.${id}" needs finite non-negative numbers for input, cached and output.`)

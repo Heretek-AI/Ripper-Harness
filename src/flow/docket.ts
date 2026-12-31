@@ -21,13 +21,26 @@ interface Speaker {
 
 type Heard = (charge: Charge, number?: number) => Promise<{ content: string; failed?: boolean }>
 
+export interface SaltSummary {
+  kind: DefectKind
+  file: string
+  line: number
+  change: string
+  caught: boolean
+}
+
 export class Docket {
-  readonly findings: Finding[] = []
+  readonly findings: Finding[]
   readonly planted: Planted[] = []
+  /** Salt graded in an earlier interrupted attempt of the same run, restored without keeping full file texts. */
+  private readonly restored: SaltSummary[] = []
   constructor(
     private readonly tree: Tree,
     private readonly emit: Emit,
-  ) {}
+    initial: Finding[] = [],
+  ) {
+    this.findings = [...initial]
+  }
 
   /** Defects that went into somebody's copy, and that somebody ought to charge. */
   sow(planted: Planted[]): void {
@@ -35,9 +48,24 @@ export class Docket {
     if (planted.length > 0) this.weigh()
   }
 
+  /** Restores salt counts from a sealed checkpoint for shifts or errands that already finished. */
+  restoreSalt(records: SaltSummary[]): void {
+    this.restored.push(...records)
+    if (records.length > 0) this.weigh()
+  }
+
+  /** Every planted defect of the run, resumed and fresh together, for grading and reporting. */
+  allSalt(): SaltSummary[] {
+    return [
+      ...this.restored,
+      ...this.planted.map(({ kind, file, line, change, caught }) => ({ kind, file, line, change, caught })),
+    ]
+  }
+
   private weigh(): void {
-    const caught = this.planted.filter((d) => d.caught).length
-    this.emit({ type: "salt", planted: this.planted.length, caught, grades: gradesOf(this.planted) })
+    const all = this.allSalt()
+    const caught = all.filter((d) => d.caught).length
+    this.emit({ type: "salt", planted: all.length, caught, grades: gradesOf(all) })
   }
 
   /** Listens to one seat, which charges the copy it was given. */

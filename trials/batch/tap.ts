@@ -90,6 +90,29 @@ function usageIn(answer: string): Usage | undefined {
   }
 }
 
+/** Zeroes recorded usage fields in a replayed SSE stream so clients do not bill cached turns again. */
+function zeroUsage(answer: string): string {
+  return answer
+    .split("\n")
+    .map((line) => {
+      if (!line.startsWith("data: ") || !line.includes('"usage"')) return line
+      try {
+        const chunk = JSON.parse(line.slice(6)) as { usage?: Record<string, unknown> }
+        if (!chunk.usage) return line
+        chunk.usage = {
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          prompt_tokens_details: { cached_tokens: 0 },
+        }
+        return `data: ${JSON.stringify(chunk)}`
+      } catch {
+        return line
+      }
+    })
+    .join("\n")
+}
+
 /** For an answer that broke off before it said what it used: what was sent, at four characters for a token. */
 const guess = (body: Body): Usage => ({ prompt_tokens: Math.ceil(JSON.stringify(body).length / 4) })
 
@@ -153,7 +176,9 @@ Bun.serve({
     if (same !== undefined) {
       writeFileSync(`${dir}/${id}.res.txt`, same)
       record(id, session, "replay", 0, 0, 0, 0, 0, 0, name)
-      return new Response(same, { headers: { "content-type": "text/event-stream" } })
+      // Replayed answers cost nothing, so strip their recorded token counts before returning them to Ripper's budget.
+      const replayed = process.env.REPLAY_BILL ? same : zeroUsage(same)
+      return new Response(replayed, { headers: { "content-type": "text/event-stream" } })
     }
     const cut = () => record(id, session, "cut", Date.now() - start, ...cost(name, guess(body)), name)
     try {

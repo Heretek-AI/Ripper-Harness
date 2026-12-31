@@ -40,6 +40,7 @@ export class Misuse extends Error {}
 const FLAGS = {
   lots: { type: "string" },
   seats: { type: "string" },
+  resume: { type: "string" },
   spend: { type: "string" },
   pr: { type: "string" },
   range: { type: "string" },
@@ -83,14 +84,20 @@ const auditors = (accusers: readonly Accuser[]): SeatName[] => [
 export const COMMANDS: Command[] = [
   {
     name: "audit",
-    usage: "audit [paths] [--lots N] [--seats a,b]",
+    usage: "audit [paths] [--lots N] [--seats a,b] [--resume ID|latest]",
     help: "Hunt for defects blind, prove them by running them, and grade the readers",
     seats: (args) => auditors(accusersIn(args)),
     async run(ctx, args) {
       const { words, flags } = args
       const lots = flags.lots === undefined ? undefined : Number(flags.lots)
       if (lots !== undefined && !(lots > 0)) throw new Misuse("--lots takes a number above 0.")
-      const report = await audit(ctx, { scope: words, ...(lots && { lots }), seats: accusersIn(args) })
+      const resume = flags.resume === undefined ? undefined : String(flags.resume)
+      const report = await audit(ctx, {
+        scope: words,
+        ...(lots && { lots }),
+        seats: accusersIn(args),
+        ...(resume && { resume }),
+      })
       const { verdict, because } = report.reckoning
       return { exit: verdict === "clean" ? 0 : verdict === "guilty" ? 1 : 2, data: report, words: because }
     },

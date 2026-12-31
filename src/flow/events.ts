@@ -116,9 +116,27 @@ export interface Statement {
   note: string
 }
 
+/** Wall-clock time and seat distribution of one stage, to see whether a slow seat holds everything up. */
+export interface StageTiming {
+  stage: Stage
+  ms: number
+  seats: number
+  exhausted: number
+  maxSeatMs: number
+  medianSeatMs: number
+}
+
 export type Event =
   | { type: "stage"; stage: Stage; note: string }
-  | { type: "seat"; seat: string; role: SeatName; state: "open" | "closed" | "failed"; note: string }
+  | {
+      type: "seat"
+      seat: string
+      role: SeatName
+      state: "open" | "closed" | "failed"
+      note: string
+      ms?: number
+      turns?: number
+    }
   | { type: "say"; seat: string; delta: string; anew: boolean }
   | { type: "tool"; seat: string; name: string; brief: string; failed?: boolean }
   | { type: "finding"; finding: Finding }
