@@ -14,8 +14,9 @@ import { inTurn } from "../core/turns.ts"
 import { CLERK_OF_PROMISES, gatekeeper, OATHBREAKER } from "../seats/prompts.ts"
 import { integer, runSeat, type SeatTool, text } from "../seats/run.ts"
 import { accuse, list, look, rest, run, search } from "../seats/tools.ts"
+import type { ErrandsSnapshot } from "./checkpoint.ts"
 import { blindBench, decrees, type RunContext } from "./context.ts"
-import type { Docket } from "./docket.ts"
+import type { Docket, SaltSummary } from "./docket.ts"
 import { type Bed, type Planted, plant } from "./plant.ts"
 
 /** Something that has to hold, and what became of it. */
@@ -36,7 +37,7 @@ export interface Duty {
 }
 
 /** One seat's list. */
-interface Errand {
+export interface Errand {
   seat: string
   role: "oathbreaker" | "gatekeeper"
   duties: Duty[]
@@ -49,6 +50,12 @@ interface Errand {
 export interface Errands {
   errands: Errand[]
   left: number
+}
+
+export interface CarryCheckpoint {
+  done: ReadonlySet<string>
+  doorSalt: Record<string, SaltSummary[]>
+  onDone: (passKey: string, salt?: { seat: string; records: SaltSummary[] }) => Promise<void>
 }
 
 const PROMISES_EACH = 8
@@ -100,6 +107,14 @@ export function promisesIn(all: Promised[], tree: Tree, scope: string[]): { orde
   }
 }
 
+const oathBrief = (duties: Duty[]): string => {
+  const listed = duties.map((d, n) => {
+    const under = d.under && `, under "${d.under}"`
+    return `${n + 1}. ${d.text}\n   (${d.file}${under})`
+  })
+  return `Promises:\n${listed.join("\n")}`
+}
+
 /**
  * Finds what the project promises. Code collects the sentences, and a clerk picks by number from what is not an order,
  * so nobody can put words into the project's mouth.
@@ -116,17 +131,42 @@ export async function oathErrands(ctx: RunContext, tree: Tree, scope: string[]):
       seat: `P${String(i + 1).padStart(2, "0")} oathbreaker`,
       role: "oathbreaker",
       duties: own.map((promise) => ({ kind: "promise", ...promise, ruling: "open" })),
-      brief: (duties) => {
-        const listed = duties.map((d, n) => {
-          const under = d.under && `, under "${d.under}"`
-          return `${n + 1}. ${d.text}\n   (${d.file}${under})`
-        })
-        return `Promises:\n${listed.join("\n")}`
-      },
+      brief: oathBrief,
       planted: [],
     }),
   )
   return { errands, left: left + Math.max(0, orders.length - mostOrders) }
+}
+
+export const snapshotErrands = ({ errands, left }: Errands): ErrandsSnapshot => ({
+  left,
+  errands: errands.map(({ seat, duties }) => ({ seat, duties })),
+})
+
+/** Reconstructs oathbreaker errands from a checkpoint so the clerk is not paid twice on resume. */
+export const restoreOathErrands = ({ errands, left }: ErrandsSnapshot): Errands => ({
+  left,
+  errands: errands.map(({ seat, duties }) => ({
+    seat,
+    role: "oathbreaker",
+    duties: duties.map((d) => ({ ...d })),
+    brief: oathBrief,
+    planted: [],
+  })),
+})
+
+/** Restores settled door rulings from a checkpoint onto freshly parsed door errands. */
+export function restoreDoorDuties(
+  errands: Errands,
+  saved: ErrandsSnapshot,
+  doorSalt: Record<string, SaltSummary[]>,
+): void {
+  const bySeat = new Map(saved.errands.map((e) => [e.seat, e.duties]))
+  for (const errand of errands.errands) {
+    const prior = bySeat.get(errand.seat)
+    if (prior && prior.length === errand.duties.length) errand.duties = prior.map((d) => ({ ...d }))
+    if (doorSalt[errand.seat]) errand.planted = []
+  }
 }
 
 /** What the clerks pick, the gravest first, and how many of their picks were over the limit. */
@@ -334,15 +374,26 @@ function briefOf(doors: Door[], duties: Duty[]): string {
 }
 
 /** Sends every list out with a seat of its own. What a seat leaves open goes to a fresh one, once. */
-export async function carryOut(ctx: RunContext, tree: Tree, errands: Errand[], docket: Docket): Promise<void> {
+export async function carryOut(
+  ctx: RunContext,
+  tree: Tree,
+  errands: Errand[],
+  docket: Docket,
+  checkpoint?: CarryCheckpoint,
+): Promise<void> {
   const code = pathsOf(tree, ...PRODUCT)
   const decreed = await decrees(ctx.root)
   const send = async ({ seat, role, duties, brief, planted }: Errand, name = seat): Promise<void> => {
+    if (checkpoint?.done.has(name)) return
     const own = duties.filter((duty) => duty.ruling === "open")
-    if (own.length === 0 || ctx.signal.aborted || ctx.budget.gone) return
+    if (own.length === 0) {
+      await checkpoint?.onDone(name)
+      return
+    }
+    if (ctx.signal.aborted || ctx.budget.gone) return
     const bench = await blindBench(ctx, tree, { planted })
     try {
-      await runSeat({
+      const end = await runSeat({
         seat: name,
         role,
         model: ctx.model(role),
@@ -364,11 +415,25 @@ export async function carryOut(ctx: RunContext, tree: Tree, errands: Errand[], d
         signal: ctx.signal,
         emit: ctx.emit,
       })
+      if (!ctx.signal.aborted && !ctx.budget.gone && end !== "failed") {
+        const salt =
+          name === seat && planted.length > 0
+            ? {
+                seat,
+                records: planted.map(({ kind, file, line, change, caught }) => ({ kind, file, line, change, caught })),
+              }
+            : undefined
+        await checkpoint?.onDone(name, salt)
+      }
     } finally {
       await bench.dispose()
     }
   }
-  for (const { planted } of errands) docket.sow(planted)
+  for (const { seat, planted } of errands) {
+    const saved = checkpoint?.doorSalt[seat]
+    if (saved) docket.restoreSalt(saved)
+    else docket.sow(planted)
+  }
   let done = 0
   await inBatches(errands, ctx.settings.parallel, async (errand) => {
     await send(errand)

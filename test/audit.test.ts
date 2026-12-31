@@ -9,6 +9,7 @@ import { audit } from "../src/flow/audit.ts"
 import type { Finding } from "../src/flow/events.ts"
 import type { Script } from "../src/model/scripted.ts"
 import { type Model, ModelError } from "../src/model/types.ts"
+import { Budget } from "../src/seats/run.ts"
 import { type Stand, stand } from "./reliquary.ts"
 
 test("a project that calls itself finished is found guilty of exactly its real defects", async () => {
@@ -375,4 +376,175 @@ test("stopping an audit with --json still prints the report it wrote", async () 
   const report = JSON.parse(out)
   expect(Array.isArray(report.findings)).toBe(true)
   expect(report.reckoning).toBeDefined()
+})
+
+test("proving holds back a reserve for arbitration and records seat timing and turn exhaustion", async () => {
+  const metered = (base: Model, tokensPerTurn: number): Model => ({
+    ...base,
+    open(options) {
+      const inner = base.open(options)
+      const charge = async (turn: ReturnType<typeof inner.say>) => {
+        const res = await turn
+        return { ...res, usage: { input: tokensPerTurn, cached: 0, output: 0 } }
+      }
+      return {
+        say: (brief) => charge(inner.say(brief)),
+        answer: (results, note) => charge(inner.answer(results, note)),
+      }
+    },
+  })
+  const ruled: string[] = []
+  const { s, findings } = await tryGates([TEN, HALF, SOUTH], { tokens: 1000, reserve: 0.2 }, (stand) => {
+    stand.budget = new Budget(1000)
+    const baseModel = stand.model
+    stand.model = (seat) => {
+      if (seat === "arbiter") {
+        return metered(
+          {
+            id: "test/arbiter",
+            open: () => ({
+              say: async () => ({
+                text: "",
+                calls: [
+                  {
+                    id: "1.0",
+                    name: "rule",
+                    input: { ruling: "defect", severity: "high", summary: "Confirmed defect." },
+                  },
+                ],
+                stop: "calls",
+                usage: { input: 0, cached: 0, output: 0 },
+              }),
+              answer: async () => ({ text: "", calls: [], stop: "done", usage: { input: 0, cached: 0, output: 0 } }),
+            }),
+          },
+          50,
+        )
+      }
+      // Prosecutor costs 450 tokens/turn so 2 trials spend 900 >= 800 proving cap, leaving 100 for arbitration.
+      return seat === "prosecutor" ? metered(baseModel(seat), 450) : metered(baseModel(seat), 10)
+    }
+    const { emit } = stand
+    stand.emit = (event) => {
+      if (event.type === "finding" && event.finding.summary) ruled.push(event.finding.id)
+      emit(event)
+    }
+  })
+  // Proving stopped before the third charge, yet arbitration still gave second opinions on what was proven.
+  expect(findings.filter((f) => f.state === "accused").length).toBeGreaterThanOrEqual(1)
+  expect(ruled.length).toBeGreaterThanOrEqual(1)
+  expect(s.budget.seats.some((m) => m.role === "prosecutor" && m.turns > 0)).toBe(true)
+  expect(s.budget.seats.some((m) => m.role === "arbiter" && m.turns > 0)).toBe(true)
+
+  // A seat that burns every turn without closing is flagged as exhausted and summarized by seat-stats.
+  const { runSeat } = await import("../src/seats/run.ts")
+  const { summarizeSeatMetrics } = await import("../trials/suite/seat-stats.ts")
+  const endless: Model = {
+    id: "test/endless",
+    open: () => {
+      const turn = async () => ({
+        text: "",
+        calls: [{ id: "1", name: "noop", input: {} }],
+        stop: "calls" as const,
+        usage: { input: 10, cached: 0, output: 5 },
+      })
+      return { say: turn, answer: turn }
+    },
+  }
+  const b = new Budget(100_000)
+  const end = await runSeat({
+    seat: "slow-hunter",
+    role: "hunter",
+    model: endless,
+    system: "",
+    brief: "",
+    tools: [
+      {
+        name: "noop",
+        description: "",
+        schema: { type: "object", properties: {}, required: [] },
+        brief: () => "",
+        run: async () => "ok",
+      },
+    ],
+    budget: b,
+    signal: new AbortController().signal,
+    emit: () => {},
+    maxTurns: 3,
+  })
+  expect(end).toBe("spent")
+  expect(b.seats[0]).toMatchObject({ seat: "slow-hunter", turns: 3, maxTurns: 3, exhausted: true })
+  expect(summarizeSeatMetrics(b.seats)).toMatchObject([{ role: "hunter", seats: 1, exhausted: 1 }])
+})
+
+test("an interrupted audit resumes where it stopped without re-running or re-billing finished seats", async () => {
+  const stop = new AbortController()
+  let firstRunId = ""
+  let hunterCalls = 0
+  let prosecutorCalls = 0
+  const s = await stand({
+    hunter: function* () {
+      hunterCalls++
+      if (hunterCalls > 1) return
+      const calls = [TEN, HALF, SOUTH].map(({ title, line, cure }) => {
+        const at = GATES.split("\n").indexOf(line) + 1
+        return {
+          name: "accuse",
+          input: {
+            title,
+            file: "src/gates.ts",
+            lines: [at, at],
+            excerpt: line,
+            why: title,
+            cure: { start: at, end: at, text: cure },
+          },
+        }
+      })
+      yield { calls }
+      yield { calls: [{ name: "look", input: { path: "src/gates.ts" } }] }
+      yield { calls: [{ name: "rest", input: { summary: "done" } }] }
+    },
+    prosecutor: function* (brief) {
+      prosecutorCalls++
+      const { asks, bug, fixed } = [TEN, HALF, SOUTH].find(({ title }) => brief.includes(`The charge: ${title}\n`))!
+      const check = `import { north, south } from "../src/gates.ts"\nconsole.log(${asks} ? "${bug}" : "${fixed}")\n`
+      yield { calls: [showing({ check, bug, fixed })] }
+    },
+    arbiter: function* () {
+      yield { calls: [{ name: "rule", input: { ruling: "defect", severity: "medium", summary: "Real bug." } }] }
+    },
+  })
+  await using _ = s
+  await s.write("src/gates.ts", GATES)
+  Object.assign(s.settings, { parallel: 1, salt: 0, lot: 900 })
+  s.signal = stop.signal
+  const { emit } = s
+  let closedProsecutors = 0
+  s.emit = (event) => {
+    emit(event)
+    if (
+      event.type === "seat" &&
+      event.seat.startsWith("prosecutor") &&
+      event.state === "closed" &&
+      ++closedProsecutors === 1
+    )
+      stop.abort()
+  }
+  const partial = await audit(s, { scope: ["src/gates.ts"], seats: ["hunter"] })
+  firstRunId = partial.runId
+  expect(partial.findings.filter((f) => f.state === "proven")).toHaveLength(1)
+  expect(partial.findings.filter((f) => f.state === "accused")).toHaveLength(2)
+
+  // Resume with a fresh signal and fresh budget: finished hunter shifts and the proven trial must not run again.
+  const hunterBefore = hunterCalls
+  const prosecutorBefore = prosecutorCalls
+  s.signal = new AbortController().signal
+  s.emit = emit
+  const resumed = await audit(s, { scope: ["src/gates.ts"], seats: ["hunter"], resume: firstRunId })
+  expect(resumed.runId).toBe(firstRunId)
+  expect(hunterCalls).toBe(hunterBefore)
+  expect(prosecutorCalls).toBe(prosecutorBefore + 2)
+  expect(resumed.findings.filter((f) => f.state === "proven")).toHaveLength(3)
+  expect(resumed.findings.every((f) => f.summary === "Real bug.")).toBe(true)
+  expect(resumed.stages.some((st) => st.stage === "prove")).toBe(true)
 })

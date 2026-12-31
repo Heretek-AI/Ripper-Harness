@@ -15,7 +15,12 @@ import { inOrder, placesOf } from "./calendar.ts"
 import { blindBench, ground, type RunContext } from "./context.ts"
 import type { Finding } from "./events.ts"
 
-export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]): Promise<void> {
+export async function prosecute(
+  ctx: RunContext,
+  tree: Tree,
+  findings: Finding[],
+  onStep?: () => Promise<void>,
+): Promise<void> {
   const { emit, settings } = ctx
   emit({ type: "stage", stage: "prove", note: `${findings.length} accusations have to be shown by running the code` })
   if (findings.length === 0) return
@@ -25,11 +30,12 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
   const placeOf = new Map(places.flatMap((place) => place.map((finding) => [finding, place] as const)))
   /** One at a time, or two that say the same could each be taken for the copy of the other. */
   let comparing: Promise<void> = Promise.resolve()
-  let done = 0
+  const settled = (f: Finding) => f.state !== "accused" || f.aside === true
+  let done = findings.filter(settled).length
   /** False when the charge should wait until all others had their turn. */
   const hold = async (finding: Finding, last: boolean): Promise<boolean> => {
     if (ctx.signal.aborted || ctx.budget.gone) return true
-    const standing = placeOf.get(finding)!.filter((f) => f.state === "proven")
+    const standing = placeOf.get(finding)!.filter((f) => f.state === "proven" || f.state === "disputed")
     if (standing.length >= settings.place) {
       finding.aside = true
       finding.reason = `Set aside: ${standing.length} defects are already shown in the same lines.`
@@ -64,16 +70,21 @@ export async function prosecute(ctx: RunContext, tree: Tree, findings: Finding[]
   const waiting: Finding[] = []
   const take = (queue: Finding[], last: boolean) =>
     inBatches(queue, settings.parallel, async (finding) => {
+      if (settled(finding)) return
       if (!(await hold(finding, last))) {
         waiting.push(finding)
         return
       }
       emit({ type: "finding", finding })
-      emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
+      if (settled(finding)) {
+        emit({ type: "progress", done: ++done, total: findings.length, what: "trials" })
+        if (!ctx.signal.aborted) await onStep?.()
+      }
     })
   await take(await inOrder(tree, places, settings.lot), false)
   await take(waiting, true)
   await askAgain(ctx, findings, raise)
+  if (!ctx.signal.aborted) await onStep?.()
 }
 
 /** A proof stands without what comes after it, so being told to stop costs only that. */

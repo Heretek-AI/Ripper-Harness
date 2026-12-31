@@ -2,7 +2,7 @@
 
 **[issue 6](https://github.com/Heretek-AI/Ripper-Harness/issues/6) is the full and newer version of this note:** what to do next, the commands, the money and the rules.
 
-The first batch is done and did not meet its rule, so the second one has not started. This note says where things are. It is a claim like any other, so every line that can be checked names the check.
+The first batch did not meet its rule, and the pull request 5 retest did (11 of 16 proven over three runs); the second batch has not started yet. This note says where things are. It is a claim like any other, so every line that can be checked names the check.
 
 ## The question
 

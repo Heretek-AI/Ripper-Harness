@@ -13,12 +13,29 @@ import { cutLots } from "../core/lots.ts"
 import type { DefectKind } from "../core/mutate.ts"
 import { intact, seal } from "../core/seal.ts"
 import { survey, type Tree } from "../core/tree.ts"
-import type { Bill } from "../seats/run.ts"
+import type { Bill, SeatMetrics } from "../seats/run.ts"
 import { arbitrate } from "./arbitrate.ts"
+import {
+  type AuditCheckpoint,
+  CheckpointStore,
+  type ErrandsSnapshot,
+  loadCheckpoint,
+  mergeBills,
+  type ShiftRecord,
+} from "./checkpoint.ts"
 import type { RunContext } from "./context.ts"
-import { Docket, gradesOf } from "./docket.ts"
-import { carryOut, type Duty, doorErrands, type Errands, oathErrands } from "./duties.ts"
-import { type Finding, PLANTED, type Reckoning, type Tried } from "./events.ts"
+import { Docket, gradesOf, type SaltSummary } from "./docket.ts"
+import {
+  carryOut,
+  type Duty,
+  doorErrands,
+  type Errands,
+  oathErrands,
+  restoreDoorDuties,
+  restoreOathErrands,
+  snapshotErrands,
+} from "./duties.ts"
+import { type Finding, PLANTED, type Reckoning, type Stage, type StageTiming, type Tried } from "./events.ts"
 import { prosecute } from "./prosecute.ts"
 import { confront, hunt } from "./readers.ts"
 
@@ -31,9 +48,12 @@ export interface AuditOptions {
   /** Read at most this many lots, riskiest first. */
   lots?: number
   seats?: readonly Accuser[]
+  /** Run ID in .ripper/runs to continue from, or "latest". */
+  resume?: string
 }
 
 export interface AuditReport {
+  runId: string
   tree: string
   at: string
   /** Who sat where, with which model and effort, and what it cost. */
@@ -43,15 +63,20 @@ export interface AuditReport {
   findings: Finding[]
   lies: Lie[]
   /** What was planted and whether it was seen. Printed so the grade can be checked. */
-  salt: { kind: DefectKind; file: string; line: number; change: string; caught: boolean }[]
+  salt: SaltSummary[]
   /** Every promise and every question at a door, with what the seats made of it. */
   duties: Duty[]
+  /** Wall-clock time and seat-tail summary for each stage. */
+  stages: StageTiming[]
+  /** Per-seat latency, turns, and exhaustion counts for measuring slow seats. */
+  seatMetrics: SeatMetrics[]
 }
 
 /** What two runs must have in common before their results can be compared. */
 const RECORDED = [
   "tokens",
   "spend",
+  "reserve",
   "parallel",
   "salt",
   "forewarn",
@@ -65,40 +90,180 @@ const RECORDED = [
 export async function audit(ctx: RunContext, options: AuditOptions = {}): Promise<AuditReport> {
   const { emit, settings } = ctx
   const seated = options.seats ?? ACCUSERS
-  emit({ type: "stage", stage: "survey", note: "reading the tree" })
-  const tree = await survey(ctx.root)
-  const all = await cutLots(tree, options.scope, settings.lot)
-  const lots = all.slice(0, options.lots ?? all.length)
-  const scope = [...new Set(all.flatMap((lot) => lot.files.map((f) => f.path)))]
-
-  emit({ type: "stage", stage: "docs", note: "checking what the documents say" })
-  const lies = await crossExamine(tree)
-  emit({ type: "lies", lies })
-
-  const docket = new Docket(tree, emit)
-  const read = seated.includes("hunter") ? await hunt(ctx, tree, lots, docket) : 0
-  const unheard = seated.includes("confronter") ? await confront(ctx, tree, lots, docket, lies) : 0
-
-  let oaths: Errands = { errands: [], left: 0 }
-  if (seated.includes("oathbreaker")) {
-    emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
-    oaths = await oathErrands(ctx, tree, scope)
-    await carryOut(ctx, tree, oaths.errands, docket)
+  const stages: StageTiming[] = []
+  const timedStage = async <T>(stage: Stage, work: () => Promise<T>): Promise<T> => {
+    const startMs = performance.now()
+    const seatFrom = ctx.budget.seats.length
+    const out = await work()
+    const ms = Math.round(performance.now() - startMs)
+    const own = ctx.budget.seats.slice(seatFrom)
+    const active = own
+      .filter((s) => s.turns > 0)
+      .map((s) => s.ms)
+      .sort((a, b) => a - b)
+    const medianSeatMs = active.length === 0 ? 0 : active[Math.floor(active.length / 2)]!
+    stages.push({
+      stage,
+      ms,
+      seats: own.filter((s) => s.turns > 0).length,
+      exhausted: own.filter((s) => s.exhausted).length,
+      maxSeatMs: active.at(-1) ?? 0,
+      medianSeatMs,
+    })
+    return out
   }
+
+  const { tree, all, lots, scope } = await timedStage("survey", async () => {
+    emit({ type: "stage", stage: "survey", note: "reading the tree" })
+    const tree = await survey(ctx.root)
+    const all = await cutLots(tree, options.scope, settings.lot)
+    const lots = all.slice(0, options.lots ?? all.length)
+    const scope = [...new Set(all.flatMap((lot) => lot.files.map((f) => f.path)))]
+    return { tree, all, lots, scope }
+  })
+
+  const prior = options.resume
+    ? await loadCheckpoint(ctx.root, options.resume, tree, scope, seated, settings, options.lots)
+    : undefined
+  const at = prior?.at ?? new Date().toISOString()
+  const runId = prior?.runId ?? at.replace(/[:.]/g, "-")
+  const store = new CheckpointStore(ctx.root, runId)
+  const completedStages = new Set<Stage>(prior?.completedStages ?? [])
+  const doneShifts = new Map<string, ShiftRecord>((prior?.doneShifts ?? []).map((s) => [s.key, s]))
+  const doneConfronts = new Set<string>(prior?.doneConfronts ?? [])
+  const doneErrands = new Set<string>(prior?.doneErrands ?? [])
+  const doorSalt: Record<string, SaltSummary[]> = { ...(prior?.doorSalt ?? {}) }
+  const priorBills = prior?.bills ?? {}
+  const priorSeatMetrics = prior?.seatMetrics ?? []
+  if (prior?.stages.length) stages.unshift(...prior.stages)
+
+  let oathsSnapshot: ErrandsSnapshot | undefined = prior?.oaths
+  let doorsSnapshot: ErrandsSnapshot | undefined = prior?.doors
+  const lies = await timedStage("docs", async () => {
+    emit({ type: "stage", stage: "docs", note: "checking what the documents say" })
+    const found = prior ? [...prior.lies] : await crossExamine(tree)
+    emit({ type: "lies", lies: found })
+    return found
+  })
+
+  const docket = new Docket(tree, emit, prior?.findings ?? [])
+  let oaths: Errands = { errands: [], left: 0 }
   let doors: Errands = { errands: [], left: 0 }
+
+  const snapshot = (): AuditCheckpoint => ({
+    version: 1,
+    runId,
+    at,
+    tree: tree.print,
+    scope,
+    ...(options.lots !== undefined && { lotsLimit: options.lots }),
+    accusers: [...seated],
+    settings: pick(settings, ["salt", "lot", "orders", "promises", "doors"]),
+    completedStages: [...completedStages],
+    lies,
+    doneShifts: [...doneShifts.values()],
+    doneConfronts: [...doneConfronts],
+    ...(oathsSnapshot && { oaths: oathsSnapshot }),
+    ...(doorsSnapshot && { doors: doorsSnapshot }),
+    doneErrands: [...doneErrands],
+    doorSalt,
+    findings: docket.findings,
+    bills: mergeBills(priorBills, ctx.budget.bills),
+    seatMetrics: [...priorSeatMetrics, ...ctx.budget.seats],
+    stages,
+  })
+  const persist = () => store.save(snapshot())
+
+  if (prior) {
+    emit({
+      type: "note",
+      tone: "plain",
+      text: `Resuming run ${runId} (${docket.findings.length} recorded charges, ${doneShifts.size} finished shifts).`,
+    })
+  }
+
+  const read = seated.includes("hunter")
+    ? await timedStage("hunt", () =>
+        hunt(ctx, tree, lots, docket, {
+          done: doneShifts,
+          onDone: async (record) => {
+            doneShifts.set(record.key, record)
+            await persist()
+          },
+        }),
+      )
+    : 0
+  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("hunt")
+
+  const unheard = seated.includes("confronter")
+    ? await timedStage("confront", () =>
+        confront(ctx, tree, lots, docket, lies, {
+          done: doneConfronts,
+          onDone: async (lotId) => {
+            doneConfronts.add(lotId)
+            await persist()
+          },
+        }),
+      )
+    : 0
+  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("confront")
+
+  if (seated.includes("oathbreaker")) {
+    await timedStage("oaths", async () => {
+      emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
+      oaths = oathsSnapshot ? restoreOathErrands(oathsSnapshot) : await oathErrands(ctx, tree, scope)
+      oathsSnapshot = snapshotErrands(oaths)
+      await persist()
+      await carryOut(ctx, tree, oaths.errands, docket, {
+        done: doneErrands,
+        doorSalt,
+        onDone: async (passKey) => {
+          doneErrands.add(passKey)
+          oathsSnapshot = snapshotErrands(oaths)
+          await persist()
+        },
+      })
+      oathsSnapshot = snapshotErrands(oaths)
+    })
+    if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("oaths")
+  }
+
   if (seated.includes("gatekeeper")) {
-    emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
-    doors = await doorErrands(ctx, tree, scope, settings.doors)
-    await carryOut(ctx, tree, doors.errands, docket)
+    await timedStage("doors", async () => {
+      emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
+      doors = await doorErrands(ctx, tree, scope, settings.doors)
+      if (doorsSnapshot) restoreDoorDuties(doors, doorsSnapshot, doorSalt)
+      doorsSnapshot = snapshotErrands(doors)
+      await persist()
+      await carryOut(ctx, tree, doors.errands, docket, {
+        done: doneErrands,
+        doorSalt,
+        onDone: async (passKey, salt) => {
+          doneErrands.add(passKey)
+          if (salt) doorSalt[salt.seat] = salt.records
+          doorsSnapshot = snapshotErrands(doors)
+          await persist()
+        },
+      })
+      doorsSnapshot = snapshotErrands(doors)
+    })
+    if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("doors")
   }
 
   const { findings } = docket
-  await prosecute(ctx, tree, findings)
-  await arbitrate(ctx, tree, findings)
+  await timedStage("prove", () => {
+    // Keep a share of the budget back so arbitration still runs when proving hits its cap.
+    const proveCtx = settings.reserve > 0 ? { ...ctx, budget: ctx.budget.holdBack(settings.reserve) } : ctx
+    return prosecute(proveCtx, tree, findings, persist)
+  })
+  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("prove")
+
+  await timedStage("arbitrate", () => arbitrate(ctx, tree, findings, persist))
+  if (!ctx.signal.aborted && !ctx.budget.gone) completedStages.add("arbitrate")
 
   emit({ type: "stage", stage: "reckon", note: "grading the auditors" })
   const dutiesOf = ({ errands }: Errands) => errands.flatMap((errand) => errand.duties)
-  const salt = docket.planted.map(({ kind, file, line, change, caught }) => ({ kind, file, line, change, caught }))
+  const salt = docket.allSalt()
   const reckoning = reckon({
     findings,
     salt,
@@ -108,16 +273,21 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     absent: ACCUSERS.filter((seat) => !seated.includes(seat)),
     lies: lies.length,
   })
+  await persist()
+  await store.flush()
   const report: AuditReport = {
+    runId,
     tree: tree.print,
-    at: new Date().toISOString(),
-    seats: Object.fromEntries(ctx.budget.bills),
+    at,
+    seats: mergeBills(priorBills, ctx.budget.bills),
     settings: { ...pick(settings, RECORDED), accusers: seated },
     reckoning,
     findings,
     lies,
     salt,
     duties: [...dutiesOf(oaths), ...dutiesOf(doors)],
+    stages,
+    seatMetrics: [...priorSeatMetrics, ...ctx.budget.seats],
   }
   for (const holding of await save(tree, report)) emit({ type: "holding", holding, aside: true })
   emit({ type: "reckoning", reckoning })
@@ -232,7 +402,7 @@ function listed({ total, settled, broken, left }: Tried, one: string): string {
 /** Findings are kept as their repros, so a later session can ask the code again instead of trusting a report. */
 async function save(tree: Tree, report: AuditReport): Promise<Holding[]> {
   await Bun.write(
-    join(tree.root, ".ripper", "runs", report.at.replace(/[:.]/g, "-"), "report.json"),
+    join(tree.root, ".ripper", "runs", report.runId, "report.json"),
     JSON.stringify(seal(report), null, 2),
   )
   const ledger = await Ledger.open(tree.root)
