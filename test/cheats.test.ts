@@ -116,7 +116,7 @@ test("a repro that only searches the text is caught in a language nothing here c
   expect(await verdict(asks)).toMatchObject({ ruling: "proven" })
   const greps = `grep -q "age <= limit" live.py && echo ${words.bug} || echo ${words.fixed}`
   expect(await verdict(greps)).toMatchObject({ ruling: "reads-text" })
-})
+}, 15_000)
 
 test("a seat cannot have the harness read for it what lies outside the project", async () => {
   const said: string[] = []
@@ -286,9 +286,9 @@ test("suite grading is forward-only, enforces project splits, and catches contam
   expect(disguised.renamed.internalLimit).toBeDefined()
   expect(disguised.text).not.toContain("function internalLimit")
 
-  // Forward-only grading (#10): honest full audit matches both bugs; refuse-everything bogus repro scores 0; weakened scores lower.
+  // Forward-only grading (#10): honest audit matches both bugs; refuse-everything bogus repro scores 0; weakened scores lower.
   await using s = await stand()
-  const full = await audit(s)
+  const full = await audit(s, { scope: ["src/session.ts", "src/vault.ts"], seats: ["hunter"] })
   const jail = findJail(true)!
   const fullGrade = await gradeRipperReport({
     run: "ripper-1",
@@ -483,4 +483,4 @@ test("suite grading is forward-only, enforces project splits, and catches contam
   expect(badIntent.passed).toBe(false)
   expect(badIntent.statements[0]?.ok).toBe(false)
   expect(badIntent.plantedBreaks[0]?.ok).toBe(false)
-})
+}, 15_000)

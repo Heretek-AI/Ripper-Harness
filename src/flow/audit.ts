@@ -99,16 +99,27 @@ function markCompleted(ctx: RunContext, completed: Set<Stage>, stage: Stage): vo
   if (!ctx.signal.aborted && !ctx.budget.gone) completed.add(stage)
 }
 
-async function runOathsStage(
-  ctx: RunContext,
-  tree: Tree,
-  scope: string[],
-  docket: Docket,
-  doneErrands: Set<string>,
-  doorSalt: Record<string, SaltSummary[]>,
-  saved: ErrandsSnapshot | undefined,
-  onSnapshot: (snap: ErrandsSnapshot) => Promise<void>,
-): Promise<Errands> {
+interface DutyStageArgs {
+  ctx: RunContext
+  tree: Tree
+  scope: string[]
+  docket: Docket
+  doneErrands: Set<string>
+  doorSalt: Record<string, SaltSummary[]>
+  saved: ErrandsSnapshot | undefined
+  onSnapshot: (snap: ErrandsSnapshot) => Promise<void>
+}
+
+async function runOathsStage({
+  ctx,
+  tree,
+  scope,
+  docket,
+  doneErrands,
+  doorSalt,
+  saved,
+  onSnapshot,
+}: DutyStageArgs): Promise<Errands> {
   ctx.emit({ type: "stage", stage: "oaths", note: "trying to break what the project promises" })
   const list = saved ? restoreOathErrands(saved) : await oathErrands(ctx, tree, scope)
   await onSnapshot(snapshotErrands(list))
@@ -123,16 +134,16 @@ async function runOathsStage(
   return list
 }
 
-async function runDoorsStage(
-  ctx: RunContext,
-  tree: Tree,
-  scope: string[],
-  docket: Docket,
-  doneErrands: Set<string>,
-  doorSalt: Record<string, SaltSummary[]>,
-  saved: ErrandsSnapshot | undefined,
-  onSnapshot: (snap: ErrandsSnapshot) => Promise<void>,
-): Promise<Errands> {
+async function runDoorsStage({
+  ctx,
+  tree,
+  scope,
+  docket,
+  doneErrands,
+  doorSalt,
+  saved,
+  onSnapshot,
+}: DutyStageArgs): Promise<Errands> {
   ctx.emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
   const list = await doorErrands(ctx, tree, scope, ctx.settings.doors)
   if (saved) restoreDoorDuties(list, saved, doorSalt)
@@ -258,9 +269,18 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
 
   if (seated.includes("oathbreaker")) {
     oaths = await timedStage("oaths", () =>
-      runOathsStage(ctx, tree, scope, docket, doneErrands, doorSalt, oathsSnapshot, async (snap) => {
-        oathsSnapshot = snap
-        await persist()
+      runOathsStage({
+        ctx,
+        tree,
+        scope,
+        docket,
+        doneErrands,
+        doorSalt,
+        saved: oathsSnapshot,
+        onSnapshot: async (snap) => {
+          oathsSnapshot = snap
+          await persist()
+        },
       }),
     )
     markCompleted(ctx, completedStages, "oaths")
@@ -268,9 +288,18 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
 
   if (seated.includes("gatekeeper")) {
     doors = await timedStage("doors", () =>
-      runDoorsStage(ctx, tree, scope, docket, doneErrands, doorSalt, doorsSnapshot, async (snap) => {
-        doorsSnapshot = snap
-        await persist()
+      runDoorsStage({
+        ctx,
+        tree,
+        scope,
+        docket,
+        doneErrands,
+        doorSalt,
+        saved: doorsSnapshot,
+        onSnapshot: async (snap) => {
+          doorsSnapshot = snap
+          await persist()
+        },
       }),
     )
     markCompleted(ctx, completedStages, "doors")

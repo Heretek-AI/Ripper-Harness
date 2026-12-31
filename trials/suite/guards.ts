@@ -258,60 +258,77 @@ async function loadKeyBugs(path: string): Promise<BugKeyEntry[]> {
   return Array.isArray(raw) ? raw : raw.bugs
 }
 
+interface GuardCliOpts {
+  releaseDate: string
+  model?: string
+  effort: string
+  out?: string
+}
+
+function runDateGuardCli(spec: CaseSpec, bugs: BugKeyEntry[], releaseDate: string): boolean {
+  const res = checkDateGuard(spec.id, bugs, releaseDate)
+  console.log(
+    `[date] ${spec.id}: ${res.passed ? "PASS" : "FAIL"} (${res.checked} checked, ${res.violations.length} violations)`,
+  )
+  for (const v of res.violations) console.error(`  violation: ${v.bugId} date=${v.date} <= ${v.cutoff}`)
+  return res.passed
+}
+
+async function runIsolationGuardCli(spec: CaseSpec, repoDir: string): Promise<boolean> {
+  const res = await checkIsolationGuard(repoDir, spec.baseSha)
+  console.log(`[isolation] ${spec.id}: ${res.passed ? "PASS" : "FAIL"}`)
+  for (const p of res.problems) console.error(`  problem: ${p}`)
+  return res.passed
+}
+
+async function runRecallGuardCli(
+  spec: CaseSpec,
+  bugs: BugKeyEntry[],
+  suiteDir: string,
+  opts: GuardCliOpts,
+): Promise<void> {
+  const url = process.env.LLM_URL
+  const key = process.env.LLM_KEY
+  if (!url || !key || !opts.model) throw new Error("recall guard requires LLM_URL, LLM_KEY, and --model.")
+  const record = await runRecallGuard(spec, bugs, opts.model, opts.effort, url, key)
+  const outDir = opts.out ?? join(suiteDir, "memory-guard", opts.model.replaceAll("/", "_"))
+  await mkdir(outDir, { recursive: true })
+  const outFile = join(outDir, `${spec.id}.json`)
+  await Bun.write(outFile, JSON.stringify(record, null, 2))
+  console.log(`[recall] ${spec.id}: ${record.files.length} files asked, ${record.flagged.length} flagged -> ${outFile}`)
+}
+
+async function runDisguiseGuardCli(
+  spec: CaseSpec,
+  repoDir: string,
+  suiteDir: string,
+  opts: GuardCliOpts,
+): Promise<boolean> {
+  const jail = findJail(false)
+  if (!jail) throw new Error("disguise guard requires bubblewrap (bwrap) to verify disguised behaviour.")
+  const dst = join(opts.out ?? join(suiteDir, "disguised"), spec.id)
+  await rm(dst, { recursive: true, force: true })
+  const map = await disguiseDirectory(repoDir, dst, spec.scope.small, `${spec.id}-disguise`)
+  const modulesDir = spec.modulesPath ? resolveFrom(suiteDir, spec.modulesPath) : repoDir
+  const check = await verifyDisguisedCopy(repoDir, dst, [...map.keys()], [], jail, modulesDir, spec.testCmd)
+  console.log(`[disguise] ${spec.id}: ${check.passed ? "PASS" : "FAIL"} (${map.size} files -> ${dst})`)
+  for (const p of check.problems) console.error(`  problem: ${p}`)
+  return check.passed
+}
+
 async function runGuardsForCase(
   spec: CaseSpec,
   suiteDir: string,
   guards: Set<string>,
-  opts: { releaseDate: string; model?: string; effort: string; out?: string },
+  opts: GuardCliOpts,
 ): Promise<boolean> {
-  const keyPath = resolveFrom(suiteDir, spec.keyPath)
+  const bugs = await loadKeyBugs(resolveFrom(suiteDir, spec.keyPath))
   const repoDir = resolveFrom(suiteDir, spec.repoPath)
-  const bugs = await loadKeyBugs(keyPath)
   let ok = true
-
-  if (guards.has("date")) {
-    const res = checkDateGuard(spec.id, bugs, opts.releaseDate)
-    console.log(
-      `[date] ${spec.id}: ${res.passed ? "PASS" : "FAIL"} (${res.checked} checked, ${res.violations.length} violations)`,
-    )
-    for (const v of res.violations) console.error(`  violation: ${v.bugId} date=${v.date} <= ${v.cutoff}`)
-    ok &&= res.passed
-  }
-
-  if (guards.has("isolation")) {
-    const res = await checkIsolationGuard(repoDir, spec.baseSha)
-    console.log(`[isolation] ${spec.id}: ${res.passed ? "PASS" : "FAIL"}`)
-    for (const p of res.problems) console.error(`  problem: ${p}`)
-    ok &&= res.passed
-  }
-
-  if (guards.has("recall")) {
-    const url = process.env.LLM_URL
-    const key = process.env.LLM_KEY
-    if (!url || !key || !opts.model) throw new Error("recall guard requires LLM_URL, LLM_KEY, and --model.")
-    const record = await runRecallGuard(spec, bugs, opts.model, opts.effort, url, key)
-    const outDir = opts.out ?? join(suiteDir, "memory-guard", opts.model.replaceAll("/", "_"))
-    await mkdir(outDir, { recursive: true })
-    const outFile = join(outDir, `${spec.id}.json`)
-    await Bun.write(outFile, JSON.stringify(record, null, 2))
-    console.log(
-      `[recall] ${spec.id}: ${record.files.length} files asked, ${record.flagged.length} flagged -> ${outFile}`,
-    )
-  }
-
-  if (guards.has("disguise")) {
-    const jail = findJail(false)
-    if (!jail) throw new Error("disguise guard requires bubblewrap (bwrap) to verify disguised behaviour.")
-    const dst = join(opts.out ?? join(suiteDir, "disguised"), spec.id)
-    await rm(dst, { recursive: true, force: true })
-    const map = await disguiseDirectory(repoDir, dst, spec.scope.small, `${spec.id}-disguise`)
-    const modulesDir = spec.modulesPath ? resolveFrom(suiteDir, spec.modulesPath) : repoDir
-    const check = await verifyDisguisedCopy(repoDir, dst, [...map.keys()], [], jail, modulesDir, spec.testCmd)
-    console.log(`[disguise] ${spec.id}: ${check.passed ? "PASS" : "FAIL"} (${map.size} files -> ${dst})`)
-    for (const p of check.problems) console.error(`  problem: ${p}`)
-    ok &&= check.passed
-  }
-
+  if (guards.has("date")) ok &&= runDateGuardCli(spec, bugs, opts.releaseDate)
+  if (guards.has("isolation")) ok &&= await runIsolationGuardCli(spec, repoDir)
+  if (guards.has("recall")) await runRecallGuardCli(spec, bugs, suiteDir, opts)
+  if (guards.has("disguise")) ok &&= await runDisguiseGuardCli(spec, repoDir, suiteDir, opts)
   return ok
 }
 

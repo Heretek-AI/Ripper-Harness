@@ -149,8 +149,10 @@ interface Edit {
 const byAlpha = (a: string, b: string) => a.localeCompare(b)
 
 /** Deterministic opaque alias for an identifier so disguised runs stay reproducible. */
-const aliasFor = (scope: string, name: string, seed: string, index: number) =>
-  `v_${sha(`${seed}\0${scope}\0${name}`).slice(0, 6)}_${index}`
+const aliasFor = (scope: string, name: string, seed: string, index: number) => {
+  const digest = sha(`${seed}\0${scope}\0${name}`).slice(0, 6)
+  return `v_${digest}_${index}`
+}
 
 /**
  * Disguises one source file without changing its observable behaviour:
@@ -177,25 +179,29 @@ function hasDynamicScope(program: Node): boolean {
   return dynamic
 }
 
+function recordImportedNames(stmt: Node, imported: Set<string>): void {
+  for (const spec of nodesIn(field(stmt, "specifiers"))) {
+    const local = nameOf(field(spec, "local"))
+    if (local) imported.add(local)
+  }
+}
+
+function recordPrivateCandidates(stmt: Node, candidates: Set<string>): void {
+  for (const name of declaredNames(stmt)) {
+    if (name.length >= 3 && !JS_BUILTINS.has(name)) candidates.add(name)
+  }
+}
+
 function collectTopLevelCandidates(body: Node[]): Set<string> {
   const exported = new Set<string>()
   const imported = new Set<string>()
   const candidates = new Set<string>()
   for (const stmt of body) {
-    if (stmt.type === "ImportDeclaration") {
-      for (const spec of nodesIn(field(stmt, "specifiers"))) {
-        const local = nameOf(field(spec, "local"))
-        if (local) imported.add(local)
-      }
-      continue
-    }
-    if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration") {
+    if (stmt.type === "ImportDeclaration") recordImportedNames(stmt, imported)
+    else if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration")
       recordExportedNames(stmt, exported)
-      continue
-    }
-    if (stmt.type === "FunctionDeclaration" || stmt.type === "VariableDeclaration") {
-      for (const name of declaredNames(stmt)) if (name.length >= 3 && !JS_BUILTINS.has(name)) candidates.add(name)
-    }
+    else if (stmt.type === "FunctionDeclaration" || stmt.type === "VariableDeclaration")
+      recordPrivateCandidates(stmt, candidates)
   }
   for (const name of [...exported, ...imported]) candidates.delete(name)
   return candidates
@@ -376,6 +382,18 @@ function replaceCodeIdentifiers(text: string, zones: Uint8Array, renamed: Record
   return applyEdits(text, edits)
 }
 
+function scanGoFile(file: { text: string; zones: Uint8Array }, candidates: Set<string>, blocked: Set<string>): void {
+  // Only top-level package functions (`func helper(`), never methods (`func (r *T) helper(`).
+  for (const m of file.text.matchAll(/^func\s+([a-z]\w{3,})\s*\(/gm)) {
+    const name = m[1]!
+    if (file.zones[m.index] === CODE && !PY_GO_KEYWORDS.has(name)) candidates.add(name)
+  }
+  // Block any name used as a selector (`.name`) or struct key (`name:`) in the package.
+  for (const m of file.text.matchAll(/(?:\.([a-z]\w{3,})\b|\b([a-z]\w{3,})\s*:)/g)) {
+    if (file.zones[m.index] === CODE) blocked.add((m[1] ?? m[2])!)
+  }
+}
+
 /** Coordinates package-wide unexported Go function renames across every `.go` file in one directory. */
 async function disguiseGoPackage(
   dir: string,
@@ -383,31 +401,23 @@ async function disguiseGoPackage(
   seed: string,
   outMap: Map<string, Record<string, string>>,
 ): Promise<void> {
-  const stripped = files.map((f) => ({ ...f, text: veil(f.rel, f.text).text }))
-  const lexed = stripped.map((f) => ({ ...f, zones: lex(f.text, "c").zones }))
+  const lexed = files.map((f) => {
+    const text = veil(f.rel, f.text).text
+    return { ...f, text, zones: lex(text, "c").zones }
+  })
   const candidates = new Set<string>()
   const blocked = new Set<string>()
-
-  for (const f of lexed) {
-    // Only top-level package functions (`func helper(`), never methods (`func (r *T) helper(`).
-    for (const m of f.text.matchAll(/^func\s+([a-z]\w{3,})\s*\(/gm)) {
-      const name = m[1]!
-      if (f.zones[m.index] === CODE && !PY_GO_KEYWORDS.has(name)) candidates.add(name)
-    }
-    // Block any name used as a selector (`.name`) or struct key (`name:`) in the package.
-    for (const m of f.text.matchAll(/(?:\.([a-z]\w{3,})\b|\b([a-z]\w{3,})\s*:)/g)) {
-      if (f.zones[m.index] === CODE) blocked.add((m[1] ?? m[2])!)
-    }
-  }
+  for (const f of lexed) scanGoFile(f, candidates, blocked)
   for (const name of blocked) candidates.delete(name)
 
   const renamed: Record<string, string> = {}
   for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = aliasFor(dir, name, seed, i)
+  const hasRenames = Object.keys(renamed).length > 0
 
   for (const f of lexed) {
-    const body = Object.keys(renamed).length > 0 ? replaceCodeIdentifiers(f.text, f.zones, renamed) : f.text
+    const body = hasRenames ? replaceCodeIdentifiers(f.text, f.zones, renamed) : f.text
     await writeFile(f.to, body)
-    if (Object.keys(renamed).length > 0) outMap.set(f.rel, renamed)
+    if (hasRenames) outMap.set(f.rel, renamed)
   }
 }
 

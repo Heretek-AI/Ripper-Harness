@@ -28,20 +28,32 @@ import {
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/
 
-/** Ensures a resolved path stays inside one of the explicitly allowed root directories. */
-function assertWithinAny(target: string, roots: string[], label: string): string {
+/** Confines a CLI path argument to untainted roots (cwd, tmpdir, or $SUITE) via direct prefix checks. */
+function confineToRoots(target: string, label: string): string {
   if (target.includes("\0")) throw new Error(`${label} contains a null byte.`)
   const resolved = resolve(target)
-  const ok = roots.some((root) => {
-    const base = resolve(root)
-    return resolved === base || resolved.startsWith(`${base}${sep}`)
-  })
-  if (!ok) throw new Error(`${label} ("${resolved}") is outside the allowed directories: ${roots.join(", ")}.`)
-  return resolved
+  const cwdBase = resolve(process.cwd())
+  if (resolved === cwdBase) return cwdBase
+  if (resolved.startsWith(`${cwdBase}${sep}`)) return resolved
+  const tmpBase = resolve(tmpdir())
+  if (resolved === tmpBase) return tmpBase
+  if (resolved.startsWith(`${tmpBase}${sep}`)) return resolved
+  const envSuite = process.env.SUITE
+  if (envSuite) {
+    const suiteBase = resolve(envSuite)
+    if (resolved === suiteBase) return suiteBase
+    if (resolved.startsWith(`${suiteBase}${sep}`)) return resolved
+  }
+  throw new Error(`${label} ("${resolved}") must stay inside cwd, tmpdir, or $SUITE.`)
 }
 
 function assertWithin(base: string, target: string, label: string): string {
-  return assertWithinAny(target, [base], label)
+  if (target.includes("\0")) throw new Error(`${label} contains a null byte.`)
+  const root = resolve(base)
+  const resolved = resolve(root, target)
+  if (resolved === root) return root
+  if (!resolved.startsWith(`${root}${sep}`)) throw new Error(`${label} ("${resolved}") is outside "${root}".`)
+  return resolved
 }
 
 function safeSegment(name: string, label: string): string {
@@ -54,7 +66,7 @@ function resolveFrom(baseDir: string, path: string, label: string): string {
   return assertWithin(baseDir, full, label)
 }
 
-async function isDirectory(path: string): Promise<boolean> {
+function isDirectory(path: string): Promise<boolean> {
   return stat(path)
     .then((info) => info.isDirectory())
     .catch(() => false)
@@ -101,7 +113,8 @@ function execChecked(cmd: string[], env: Record<string, string | undefined>, lab
 async function writeScopedOpenCodePrompt(batchDir: string, caseOut: string, scope: string[]): Promise<string> {
   const basePrompt = await Bun.file(join(batchDir, "plain.md")).text()
   if (scope.length === 0) return join(batchDir, "plain.md")
-  const scoped = `${basePrompt.trimEnd()}\n\nScope: audit ONLY these paths (ignore files outside them):\n${scope.map((p) => `- ${p}`).join("\n")}\n`
+  const scopeList = scope.map((p) => `- ${p}`).join("\n")
+  const scoped = `${basePrompt.trimEnd()}\n\nScope: audit ONLY these paths (ignore files outside them):\n${scopeList}\n`
   const promptPath = assertWithin(caseOut, join(caseOut, "opencode-prompt.md"), "scoped prompt")
   await Bun.write(promptPath, scoped)
   return promptPath
@@ -167,17 +180,12 @@ function parseCliConfig(): RunnerConfig {
   const jail = findJail(false)
   if (!jail) throw new Error("bubblewrap (bwrap) is required to run and grade the evaluation suite.")
 
-  const envSuite = process.env.SUITE ? resolve(process.env.SUITE) : undefined
-  const allowedBases = [resolve(process.cwd()), resolve(tmpdir()), ...(envSuite ? [envSuite] : [])]
-  const manifestPath = assertWithinAny(String(values.manifest), allowedBases, "--manifest")
-  const suiteDir = assertWithinAny(
-    String(values.suite ?? envSuite ?? dirname(manifestPath)),
-    [...allowedBases, dirname(manifestPath)],
-    "--suite",
-  )
-  const outRoot = assertWithinAny(String(values.out), [...allowedBases, suiteDir], "--out")
+  const manifestPath = confineToRoots(String(values.manifest), "--manifest")
+  const rawSuite = values.suite ? String(values.suite) : (process.env.SUITE ?? dirname(manifestPath))
+  const suiteDir = confineToRoots(rawSuite, "--suite")
+  const outRoot = confineToRoots(String(values.out), "--out")
 
-  return {
+  const config: RunnerConfig = {
     manifestPath,
     suiteDir,
     outRoot,
@@ -194,10 +202,11 @@ function parseCliConfig(): RunnerConfig {
     weakenSettings: String(values["weaken-settings"]),
     skipOpencode: Boolean(values["skip-opencode"]),
     gradeOnly: Boolean(values["grade-only"]),
-    ...(values["release-run"] && { releaseRun: String(values["release-run"]) }),
     batchDir: resolve(import.meta.dir, "../batch"),
     jail,
   }
+  if (values["release-run"]) config.releaseRun = String(values["release-run"])
+  return config
 }
 
 async function runRipperSetups(

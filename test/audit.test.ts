@@ -242,7 +242,8 @@ test("one defect charged twice is proven once", async () => {
   const prosecutor: Script = function* (brief) {
     yield { calls: [showing(brief.includes(again.title) ? again : KNOWN[1]!)] }
   }
-  await using s = await stand({ hunter: twice, prosecutor })
+  // Skip demo's arbiter, which only matches KNOWN[1]'s bug string and would dispute `again` if it finishes first.
+  await using s = await stand({ hunter: twice, prosecutor, arbiter: function* () {} })
   const { findings } = await audit(s, { scope: ["src/vault.ts"] })
   expect(findings.filter((f) => f.state === "proven")).toHaveLength(1)
   expect(findings.find((f) => f.state === "dismissed")?.reason).toContain("Same defect as")
