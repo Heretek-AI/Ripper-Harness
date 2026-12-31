@@ -3,6 +3,7 @@
 import type { Lie } from "../core/docs.ts"
 import type { Holding } from "../core/ledger.ts"
 import type { Part } from "../core/lots.ts"
+import type { RankedPlace } from "../core/places.ts"
 import type { Weighed } from "../core/weigh.ts"
 import type { Event, Finding, Gate, Grade, Reckoning, Stage, Statement, Tested } from "../flow/events.ts"
 
@@ -13,6 +14,7 @@ export type Entry = { born: number } & (
   | { kind: "stage"; stage: Stage; note: string }
   | { kind: "lies"; lies: Lie[] }
   | { kind: "finding"; finding: Finding }
+  | { kind: "places"; places: RankedPlace[]; findings: Finding[]; total: number; reportPath: string }
   | { kind: "weighed"; results: Weighed[] }
   | { kind: "holdings"; holdings: Holding[] }
   | { kind: "tested"; tested: Tested }
@@ -163,6 +165,16 @@ export function absorb(state: State, event: Event, now: number): void {
       if (judged || (finding.state === "dismissed" && moved)) add({ kind: "finding", finding, born: now })
       return
     }
+    case "places":
+      add({
+        kind: "places",
+        places: event.places,
+        findings: event.findings,
+        total: event.total,
+        reportPath: event.reportPath,
+        born: now,
+      })
+      return
     case "weighed":
       // A grade can change once every test has one.
       if (last?.kind === "weighed")

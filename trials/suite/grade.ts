@@ -13,6 +13,7 @@ import { cp, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { Bench, type Jail } from "../../src/core/bench.ts"
+import { clusterPlaces as clusterCore, PLACE_GAP, type Placed, rankClusters } from "../../src/core/places.ts"
 import { fire, saidOnly } from "../../src/core/probe.ts"
 import { applyCure } from "../../src/core/proof.ts"
 import { survey } from "../../src/core/tree.ts"
@@ -41,28 +42,31 @@ export interface PlaceCluster {
 const SEVERITY_ORDER: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 const byAlpha = (a: string, b: string) => a.localeCompare(b)
 
+interface PlacedFinding extends Placed {
+  finding: Finding
+}
+
+const toPlaced = (finding: Finding): PlacedFinding => ({
+  id: finding.id,
+  file: finding.accusation.file,
+  lines: finding.accusation.lines,
+  role: finding.role,
+  by: finding.by,
+  state: finding.state,
+  finding,
+})
+
 /** Groups findings in the same file whose line ranges overlap or lie within `gap` lines (default 10, per #14). */
-export function clusterPlaces(findings: Finding[], gap = 10): PlaceCluster[] {
-  const clusters: PlaceCluster[] = []
-  const sorted = findings.toSorted(
-    (a, b) => a.accusation.file.localeCompare(b.accusation.file) || a.accusation.lines[0] - b.accusation.lines[0],
-  )
-  for (const f of sorted) {
-    const { file, lines } = f.accusation
-    const prev = clusters.at(-1)
-    if (prev?.file === file && lines[0] <= prev.end + gap) {
-      prev.end = Math.max(prev.end, lines[1])
-      prev.findings.push(f)
-    } else {
-      clusters.push({ file, start: lines[0], end: lines[1], findings: [f], roles: 0, seats: 0, proven: 0 })
-    }
-  }
-  for (const c of clusters) {
-    c.roles = new Set(c.findings.map((f) => f.role)).size
-    c.seats = new Set(c.findings.map((f) => f.by)).size
-    c.proven = c.findings.filter((f) => f.state === "proven" || f.state === "disputed").length
-  }
-  return clusters
+export function clusterPlaces(findings: Finding[], gap = PLACE_GAP): PlaceCluster[] {
+  return clusterCore(findings.map(toPlaced), gap).map((c) => ({
+    file: c.file,
+    start: c.lines[0],
+    end: c.lines[1],
+    findings: c.items.map((item) => item.finding),
+    roles: c.roles.length,
+    seats: c.seats.length,
+    proven: c.proven + c.disputed,
+  }))
 }
 
 /**
@@ -83,16 +87,13 @@ export function topRanked(
       .toSorted((a, b) => (SEVERITY_ORDER[b.severity ?? ""] ?? 0) - (SEVERITY_ORDER[a.severity ?? ""] ?? 0))
       .slice(0, limit)
   }
-  const clusters = clusterPlaces(allFindings, 10).filter((c) => c.findings.some((f) => standingIds.has(f.id)))
-  const ordered =
-    order === "agreement"
-      ? clusters.toSorted(
-          (a, b) =>
-            b.roles - a.roles || b.seats - a.seats || b.proven - a.proven || b.findings.length - a.findings.length,
-        )
-      : clusters.toSorted((a, b) => b.end - b.start - (a.end - a.start))
+  const clusters = clusterCore(allFindings.map(toPlaced), PLACE_GAP).filter((c) =>
+    c.items.some((item) => standingIds.has(item.id)),
+  )
   // Each ranked place counts as one slot in the top 10, carrying all its standing proofs (per #14).
-  return ordered.slice(0, limit).flatMap((c) => c.findings.filter((f) => standingIds.has(f.id)))
+  return rankClusters(clusters, order)
+    .slice(0, limit)
+    .flatMap((c) => c.items.filter((item) => standingIds.has(item.id)).map((item) => item.finding))
 }
 
 /** Applies a unified diff to a temporary copy of `baseDir`, returning the copy directory or undefined if it did not apply. */

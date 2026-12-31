@@ -119,6 +119,8 @@ export function drawEntry(entry: Entry, scene: Scene): Line[] {
       return entry.finding.state === "dismissed"
         ? dismissed(entry.finding, width, age)
         : verdictCard(entry.finding, width, age)
+    case "places":
+      return drawPlaces(entry, width, age)
     case "weighed": {
       const hue = {
         "load-bearing": HUE.verdigris,
@@ -278,6 +280,26 @@ export function slate(rows: Line[], width: number, edge: Rgb = HUE.edge): Line[]
 
 const SEVERITY: Record<string, Rgb> = { critical: HUE.blood, high: HUE.rust, medium: HUE.brass, low: HUE.ash }
 
+function verdictNoteLines(finding: Finding, inner: number): { clashLines: Line[]; footer: Line[] } {
+  const { accusation: a, state, breaks } = finding
+  const proven = state === "proven"
+  const clashLines: Line[] = []
+  if (breaks && !proven) {
+    clashLines.push(
+      ...wrap(`The project says (${breaks.file}:${breaks.line}): "${breaks.text}".`, inner, ink(HUE.brass)),
+      ...wrap(`The code does: "${finding.summary ?? a.title}". Which is right?`, inner, ink(HUE.brass)),
+      ...wrap(`Settle with: /decree --resolve ${finding.id} code|promise`, inner, ink(HUE.soot)),
+    )
+  } else if (breaks) {
+    clashLines.push(...wrap(`${breaks.file}:${breaks.line} promises: ${breaks.text}`, inner, ink(HUE.brass)))
+  }
+  const reasonText =
+    proven || breaks
+      ? (finding.reason ?? "")
+      : `The behaviour is real. The arbiter calls it deliberate, and only you can settle that. ${finding.reason ?? ""}`
+  return { clashLines, footer: wrap(reasonText, inner, ink(HUE.soot)) }
+}
+
 function verdictCard(finding: Finding, width: number, age: number): Line[] {
   const { accusation: a, state } = finding
   const proven = state === "proven"
@@ -299,20 +321,13 @@ function verdictCard(finding: Finding, width: number, age: number): Line[] {
     .map((row) => row.replace(/^\s+/, ""))
     .filter(Boolean)
     .slice(0, 3)
+  const { clashLines, footer } = verdictNoteLines(finding, inner)
   const body = [
     head,
     ...wrap(finding.summary ?? a.title, inner, ink(HUE.bone, true)),
-    ...(finding.breaks
-      ? wrap(`${finding.breaks.file}:${finding.breaks.line} promises: ${finding.breaks.text}`, inner, ink(HUE.brass))
-      : []),
+    ...clashLines,
     ...code.map((row) => fit(line(row, ink(HUE.ash)), inner)),
-    ...(proven
-      ? wrap(finding.reason ?? "", inner, ink(HUE.soot))
-      : wrap(
-          `The behaviour is real. The arbiter calls it deliberate, and only you can settle that. ${finding.reason ?? ""}`,
-          inner,
-          ink(HUE.soot),
-        )),
+    ...footer,
   ]
   const card = indent(
     slate(
@@ -323,6 +338,67 @@ function verdictCard(finding: Finding, width: number, age: number): Line[] {
   )
   if (proven) bleed(card, age)
   return card
+}
+
+function drawPlaceProofs(
+  place: Extract<Entry, { kind: "places" }>["places"][number],
+  byId: Map<string, Finding>,
+  inner: number,
+): Line[] {
+  const rows: Line[] = []
+  const standing = place.findingIds
+    .map((id) => byId.get(id))
+    .filter((f): f is Finding => f !== undefined && (f.state === "proven" || f.state === "disputed"))
+  for (const f of standing) {
+    const hue = f.state === "proven" ? HUE.blood : HUE.brass
+    const prefix = `${f.state} ${f.id} `
+    rows.push(
+      ...wrap(`${prefix}${f.summary ?? f.accusation.title}`, Math.max(8, inner - 2), ink(hue)).map((row) => [
+        ...line("  "),
+        ...row,
+      ]),
+    )
+  }
+  return rows
+}
+
+function drawPlaces(entry: Extract<Entry, { kind: "places" }>, width: number, age: number): Line[] {
+  const inner = Math.max(12, width - 6)
+  const byId = new Map(entry.findings.map((f) => [f.id, f]))
+  const rows: Line[] = [
+    fit(
+      joined(label("top places", ink(HUE.rust, true)), line(`  ${entry.places.length} of ${entry.total}`, ash)),
+      inner,
+    ),
+  ]
+  for (const place of entry.places) {
+    const spanText = place.lines[0] === place.lines[1] ? `${place.lines[0]}` : `${place.lines[0]}-${place.lines[1]}`
+    const kindWord = place.roles.length === 1 ? "kind" : "kinds"
+    const seatWord = place.seats.length === 1 ? "seat" : "seats"
+    const head = fit(
+      joined(
+        line(`#${place.rank} `, ink(HUE.rust, true)),
+        line(`${place.file}:${spanText}`, ink(HUE.steel)),
+        line(`  (${place.roles.length} ${kindWord}, ${place.seats.length} ${seatWord})`, ash),
+      ),
+      inner,
+    )
+    rows.push(head, ...drawPlaceProofs(place, byId, inner))
+  }
+  if (entry.total > entry.places.length) {
+    const more = entry.total - entry.places.length
+    const noun = more === 1 ? "place" : "places"
+    rows.push(...wrap(`... and ${more} more ${noun} in ${entry.reportPath}`, inner, ash))
+  }
+  return [
+    [],
+    ...indent(
+      slate(
+        rows.map((row, i) => heated(row, age - i * ROW_DELAY)),
+        Math.max(8, width - 2),
+      ),
+    ),
+  ]
 }
 
 /** A few drops run down from the stamp. */

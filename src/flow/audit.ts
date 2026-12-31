@@ -11,10 +11,12 @@ import { crossExamine, type Lie } from "../core/docs.ts"
 import { type Holding, Ledger } from "../core/ledger.ts"
 import { cutLots } from "../core/lots.ts"
 import type { DefectKind } from "../core/mutate.ts"
+import type { RankedPlace } from "../core/places.ts"
 import { intact, seal } from "../core/seal.ts"
 import { survey, type Tree } from "../core/tree.ts"
 import type { Bill, SeatMetrics } from "../seats/run.ts"
 import { arbitrate } from "./arbitrate.ts"
+import { rankedPlacesOf } from "./calendar.ts"
 import { CheckpointStore, type ErrandsSnapshot, loadCheckpoint, mergeBills, type ShiftRecord } from "./checkpoint.ts"
 import type { RunContext } from "./context.ts"
 import { Docket, gradesOf, type SaltSummary } from "./docket.ts"
@@ -43,6 +45,10 @@ export interface AuditOptions {
   seats?: readonly Accuser[]
   /** Run ID in .ripper/runs to continue from, or "latest". */
   resume?: string
+  /** Unified diff text whose removed checks/params are handed to gatekeepers as questions (#16). */
+  diff?: string
+  /** Git revision range (`base..head`) from which to compute the diff on the real repo (#16). */
+  range?: string
 }
 
 export interface AuditReport {
@@ -54,6 +60,8 @@ export interface AuditReport {
   settings: Pick<Settings, (typeof RECORDED)[number]> & { accusers: readonly Accuser[] }
   reckoning: Reckoning
   findings: Finding[]
+  /** Accusations clustered into 10-line places and ranked by independent reviewer agreement (#14). */
+  places: RankedPlace[]
   lies: Lie[]
   /** What was planted and whether it was seen. Printed so the grade can be checked. */
   salt: SaltSummary[]
@@ -99,6 +107,30 @@ function markCompleted(ctx: RunContext, completed: Set<Stage>, stage: Stage): vo
   if (!ctx.signal.aborted && !ctx.budget.gone) completed.add(stage)
 }
 
+const SAFE_REV = /^[A-Za-z0-9][A-Za-z0-9._/~^@-]*$/
+
+/** Reads unified diff from the real repository for a validated revision range (never run on a Bench). */
+async function diffForRange(root: string, range: string): Promise<string> {
+  const [from = "", rawTo = "HEAD"] = range.split("..")
+  const to = rawTo || "HEAD"
+  if (!SAFE_REV.test(from) || !SAFE_REV.test(to)) throw new Error(`Invalid revision range "${range}".`)
+  const proc = Bun.spawn(["git", "diff", "--no-color", `${from}..${to}`, "--"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [out, err, exit] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  if (exit !== 0) {
+    const detail = err.trim() || `exit ${exit}`
+    throw new Error(`git diff ${from}..${to} failed: ${detail}`)
+  }
+  return out
+}
+
 interface DutyStageArgs {
   ctx: RunContext
   tree: Tree
@@ -108,6 +140,7 @@ interface DutyStageArgs {
   doorSalt: Record<string, SaltSummary[]>
   saved: ErrandsSnapshot | undefined
   onSnapshot: (snap: ErrandsSnapshot) => Promise<void>
+  diff?: string
 }
 
 async function runOathsStage({
@@ -143,9 +176,10 @@ async function runDoorsStage({
   doorSalt,
   saved,
   onSnapshot,
+  diff,
 }: DutyStageArgs): Promise<Errands> {
   ctx.emit({ type: "stage", stage: "doors", note: "asking at every way in who is let through" })
-  const list = await doorErrands(ctx, tree, scope, ctx.settings.doors)
+  const list = await doorErrands(ctx, tree, scope, ctx.settings.doors, diff)
   if (saved) restoreDoorDuties(list, saved, doorSalt)
   await onSnapshot(snapshotErrands(list))
   await carryOut(ctx, tree, list.errands, docket, {
@@ -172,6 +206,9 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     return out
   }
 
+  // Resolve any requested diff up front so invalid --range arguments fail before paid model stages run.
+  const requestedDiff = options.diff ?? (options.range ? await diffForRange(ctx.root, options.range) : undefined)
+
   const { tree, all, lots, scope } = await timedStage("survey", async () => {
     emit({ type: "stage", stage: "survey", note: "reading the tree" })
     const tree = await survey(ctx.root)
@@ -182,8 +219,9 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   })
 
   const prior = options.resume
-    ? await loadCheckpoint(ctx.root, options.resume, tree, scope, seated, settings, options.lots)
+    ? await loadCheckpoint(ctx.root, options.resume, tree, scope, seated, settings, options.lots, requestedDiff)
     : undefined
+  const diffText = requestedDiff ?? prior?.diff
   const at = prior?.at ?? new Date().toISOString()
   const runId = prior?.runId ?? at.replace(/[:.]/g, "-")
   const store = new CheckpointStore(ctx.root, runId)
@@ -217,6 +255,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
       tree: tree.print,
       scope,
       ...(options.lots !== undefined && { lotsLimit: options.lots }),
+      ...(diffText !== undefined && { diff: diffText }),
       accusers: [...seated],
       settings: pick(settings, ["salt", "lot", "orders", "promises", "doors"]),
       completedStages: [...completedStages],
@@ -300,6 +339,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
           doorsSnapshot = snap
           await persist()
         },
+        ...(diffText && { diff: diffText }),
       }),
     )
     markCompleted(ctx, completedStages, "doors")
@@ -319,6 +359,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
   emit({ type: "stage", stage: "reckon", note: "grading the auditors" })
   const dutiesOf = ({ errands }: Errands) => errands.flatMap((errand) => errand.duties)
   const salt = docket.allSalt()
+  const places = rankedPlacesOf(findings)
   const reckoning = reckon({
     findings,
     salt,
@@ -338,6 +379,7 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     settings: { ...pick(settings, RECORDED), accusers: seated },
     reckoning,
     findings,
+    places,
     lies,
     salt,
     duties: [...dutiesOf(oaths), ...dutiesOf(doors)],
@@ -345,6 +387,16 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     seatMetrics: [...priorSeatMetrics, ...ctx.budget.seats],
   }
   for (const holding of await save(tree, report)) emit({ type: "holding", holding, aside: true })
+  const standingPlaces = places.filter((p) => p.proven + p.disputed > 0)
+  if (standingPlaces.length > 0) {
+    emit({
+      type: "places",
+      places: standingPlaces.slice(0, 10),
+      findings,
+      total: standingPlaces.length,
+      reportPath: `.ripper/runs/${runId}/report.json`,
+    })
+  }
   emit({ type: "reckoning", reckoning })
   return report
 }
