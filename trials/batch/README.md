@@ -60,6 +60,12 @@ How far to trust it:
 - [`score.ts`](../teamwork-fa59b71/score.ts) gave run 2 14 of 16 before that was noticed, because any cure at all seems to mend a defect that is not there. It now asks every repro again first, and says 6. It still counts cures that refuse a check for a reason of their own, so the blind match is the number to use.
 - Findings that are not in the key were not checked for truth or weight.
 
+## The retest that was stopped
+
+On 2026-12-31 the owner of the budget chose to test a repair first: [pull request 5](https://github.com/Heretek-AI/Ripper-Harness/pull/5) (`8c0816c`) tries one charge from every place before a second one from any. The three recorded audits are to be asked again with it, and the rule stays as written below. The reading is replayed, so this measures the order of the proofs and not new luck in reading.
+
+It was stopped after 33 minutes and $3.97, with 111 of 527 and 103 of 546 charges tried in the first two audits. Nothing has been matched, so there is no result. [issue 6](https://github.com/Heretek-AI/Ripper-Harness/issues/6) says how to go on from the recordings.
+
 ## Run one
 
 ```sh
@@ -77,7 +83,7 @@ trials/batch/ripper.sh <ripper checkout> <repo> <out> opencode-go/muse-ember-1.1
 
 The numbers are the limit in dollars and a free port. In place of `""` goes a file with more settings, for example `{"forewarn": false}`, or `{"seats": {"arbiter": "router/opencode-go/deepseek-v4.1-flash"}}` for a mix of models.
 
-An audit takes thousands of requests. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again, as long as model, effort and tools are the same. Recordings from before 2026-12-31 do not say what theirs were. Set `REPLAY_OLD=1` for those, after looking it up: all of the first batch used Muse Ember 1.1 at `max`.
+An audit takes thousands of requests. If you stop one, Ripper leaves its report in `<out>/repo/.ripper/runs`, and `<out>/report.json` stays empty. If one is interrupted, start it again with a new `<out>` and `REPLAY=<old out>/tap`, and what had been answered is not asked again, as long as model, effort and tools are the same. Recordings from before 2026-12-31 do not say what theirs were. Set `REPLAY_OLD=1` for those, after looking it up: all of the first batch used Muse Ember 1.1 at `max`.
 
 For the prompt of issue 1280, put the text of [the issue](https://github.com/Heretek-AI/opencode-teamwork-v2/issues/1280) in front of [`p1280.md`](p1280.md). Two of these at a time are enough for four cores.
 
@@ -87,7 +93,7 @@ For the prompt of issue 1280, put the text of [the issue](https://github.com/Her
 bun trials/batch/match.ts <out.json> plain-1=<FINDINGS.md> ripper-1=<report.json> ...
 ```
 
-With `CHARGES=1` it takes what Ripper charged and never proved as well. Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
+With `CHARGES=1` it takes what Ripper charged and never proved as well. Two models of different vendors get each finding on its own and in random order, next to the 16 defects, without the name of the run. Where they differ, the finding is listed under a random name, for a person to settle before looking up which run it came from. [`tally.ts`](tally.ts) counts the known defects of each run, and with a report by Ripper it also says which seat charged them and what became of the charge. A report by Ripper is scored by running code as well, with [`score.ts`](../teamwork-fa59b71/score.ts).
 
 ## How the rule is counted
 
@@ -101,7 +107,7 @@ That last number flatters Ripper. [`prove-part.ts`](prove-part.ts) then tries on
 
 ## Hidden bugs from later fixes
 
-[`later-fixes.py`](later-fixes.py) lists bugs in an old version of an open source project without asking a model. It takes each later fix, puts only the fix's test on the old code, and then the fix. The bug counts when the test fails before and passes after, and nothing else in those files breaks. The old versions are from just before 8 December 2026, when Muse Ember 1.1 came out, so the model cannot have learned the fixes.
+[`later-fixes.py`](later-fixes.py) lists bugs in an old version of an open source project without asking a model. It takes each later fix, puts only the fix's test on the old code, and then the fix. The bug counts when the test fails before and passes after, and nothing else in those files breaks. Muse Ember 1.1 came out on 8 December 2026. The old versions are from just before that day, and OpenCode's is from 15 December, so the model cannot have learned the fixes.
 
 | Project | Old version | Fixes | Tried | Usable |
 |---|---|---|---|---|
@@ -113,6 +119,6 @@ That last number flatters Ripper. [`prove-part.ts`](prove-part.ts) then tries on
 
 Each was tried once. Repeat them before freezing a list, because a flaky test can look like a bug. Move `try-<project>.json` away first and compare the two files afterwards. With the old file in place, everything in it is skipped.
 
-The script knows Hono, the Agents SDK and Crush. OpenCode's list came from two scripts of its own that go by the same steps, `build_key.py` and `try_key.py`. They are in the project's shared folder under `batch-plan/key-opencode-core`, not here.
+The script knows Hono, the Agents SDK and Crush. OpenCode's list came from two scripts of its own that go by the same steps, `build_key.py` and `try_key.py`. They are at the end of [issue 6](https://github.com/Heretek-AI/Ripper-Harness/issues/6).
 
 The lists are not in this repository, and nobody who works on Ripper's reviewers should make or open them. To make one, set `SUITE` to a directory with a bare clone in `git/<project>` and the dependencies of the old version in place (`venv-agents`, `hono-base/node_modules`, or `gopath`), then run `python3 trials/batch/later-fixes.py hono 2 300` from the root of this repository. The numbers are workers and seconds. It continues where it stopped.
