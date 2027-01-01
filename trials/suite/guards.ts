@@ -168,11 +168,15 @@ export async function verifyDisguisedCopy(
     const [origBench, disgBench] = await Promise.all([raiseOrig(), raiseDisg()])
     try {
       const [origRun, disgRun] = await Promise.all([origBench.run(testCmd, 120_000), disgBench.run(testCmd, 120_000)])
-      if (origRun.exit !== disgRun.exit || origRun.timedOut || disgRun.timedOut) {
+      // Two runs that both break off agree as well, and show nothing.
+      if (origRun.exit !== 0)
         problems.push(
-          `testCmd outcome diverged on disguised copy (orig exit=${origRun.exit}, disguised exit=${disgRun.exit}).`,
+          `testCmd fails on the original already (exit ${origRun.exit}): ${(origRun.stderr || origRun.stdout).slice(-300)}`,
         )
-      }
+      else if (disgRun.exit !== 0)
+        problems.push(
+          `testCmd fails on the disguised copy only (exit ${disgRun.exit}): ${(disgRun.stderr || disgRun.stdout).slice(-300)}`,
+        )
     } finally {
       await Promise.all([origBench.dispose(), disgBench.dispose()])
     }
