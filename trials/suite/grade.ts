@@ -11,15 +11,16 @@
 //      includes real bugs nobody has repaired yet, so the report shows `survivesFix` instead.
 //   4. Primary metric: known bugs in the first 10 findings, plus spread across runs. Every setup is
 //      read by the same two blind judges; what the real fix silences is shown beside it.
-import { cp, mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { Bench, type Jail } from "../../src/core/bench.ts"
 import { fire, saidOnly } from "../../src/core/probe.ts"
 import { applyCure } from "../../src/core/proof.ts"
 import { survey } from "../../src/core/tree.ts"
 import type { AuditReport } from "../../src/flow/audit.ts"
 import type { Finding } from "../../src/flow/events.ts"
+import { copyWithoutDependencies } from "./paths.ts"
 import {
   activeBugsForModel,
   type BugKeyEntry,
@@ -114,17 +115,10 @@ export function oneSlotEach(placesInOrder: Finding[], all: Finding[]): Finding[]
   return [...first, ...rest]
 }
 
-/** Installed dependencies are mounted from the original, so a copy does without them. */
-const DEPENDENCIES = new Set(["node_modules", ".venv", "vendor"])
-
 /** Applies a unified diff to a temporary copy of `baseDir`, returning the copy directory or undefined if it did not apply. */
 async function withUnifiedFix(baseDir: string, diffText: string): Promise<string | undefined> {
   const dir = await mkdtemp(join(tmpdir(), "ripper-fix-"))
-  await cp(baseDir, dir, {
-    recursive: true,
-    verbatimSymlinks: true,
-    filter: (from) => !DEPENDENCIES.has(basename(from)),
-  })
+  await copyWithoutDependencies(baseDir, dir)
   for (const args of [
     ["git", "apply", "--whitespace=nowarn", "-"],
     ["git", "apply", "--3way", "--whitespace=nowarn", "-"],
@@ -180,20 +174,23 @@ async function matchBugForward(
   bug: BugKeyEntry,
   quietHeld: Finding[],
   matchedByFinding: Map<string, Set<string>>,
+  firesAfter: Map<string, Set<string>>,
   env: { baseDir: string; modules: string; jail: Jail; raiseBase: RaiseBench; keyDir?: string },
 ): Promise<void> {
   const diff = await resolveFixDiff(bug, env.keyDir)
   if (diff) {
     const fixedDir = await withUnifiedFix(env.baseDir, diff)
-    if (!fixedDir) return
+    if (!fixedDir)
+      throw new Error(`The real fix of ${bug.id} does not apply to ${env.baseDir}, so nothing can be graded with it.`)
     try {
       const fixedTree = await survey(fixedDir)
       const fixedPaths = fixedTree.files.map((f) => f.path)
       const raiseFixed = () => Bench.raise({ root: fixedDir, modules: env.modules, paths: fixedPaths, jail: env.jail })
       for (const finding of quietHeld) {
         const repro = finding.accusation.repro!
-        if (saidOnly(await fire(repro, raiseFixed), repro.fixed, repro.bug))
-          matchedByFinding.get(finding.id)!.add(bug.id)
+        const echo = await fire(repro, raiseFixed)
+        if (saidOnly(echo, repro.fixed, repro.bug)) matchedByFinding.get(finding.id)!.add(bug.id)
+        else if (saidOnly(echo, repro.bug, repro.fixed)) firesAfter.get(finding.id)!.add(bug.id)
       }
     } finally {
       await rm(fixedDir, { recursive: true, force: true })
@@ -264,8 +261,9 @@ export async function gradeRipperReport(opts: GradeRipperOptions): Promise<RunGr
   const activeKey = activeBugsForModel(opts.key, opts.model)
 
   const matchedByFinding = new Map<string, Set<string>>(quietHeld.map((f) => [f.id, new Set()]))
+  const firesAfter = new Map<string, Set<string>>(quietHeld.map((f) => [f.id, new Set()]))
   const env = { baseDir: opts.baseDir, modules, jail: opts.jail, raiseBase, keyDir: opts.keyDir }
-  for (const bug of activeKey) await matchBugForward(bug, quietHeld, matchedByFinding, env)
+  for (const bug of activeKey) await matchBugForward(bug, quietHeld, matchedByFinding, firesAfter, env)
 
   const falseAlarmsOnRepaired = opts.repairedDir
     ? await countFalseAlarmsOnRepaired(opts.repairedDir, modules, opts.jail, quietHeld)
@@ -294,6 +292,7 @@ export async function gradeRipperReport(opts: GradeRipperOptions): Promise<RunGr
     byFix: { top10: collectKnown(agreementTop), total: collectKnown(quietHeld) },
     ranked: ranked.map((f) => f.id),
     silencedBy: Object.fromEntries([...matchedByFinding].map(([id, bugs]) => [id, [...bugs]])),
+    firesAfter: Object.fromEntries([...firesAfter].map(([id, bugs]) => [id, [...bugs]])),
     ...(falseAlarmsOnRepaired !== undefined && { falseAlarmsOnRepaired }),
     costUsd: Number(opts.costUsd.toFixed(4)),
     wallSeconds: Math.round(opts.wallSeconds),

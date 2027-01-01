@@ -41,7 +41,7 @@ async function applyPatchToCopy(repoDir: string, patch: string): Promise<string 
   return undefined
 }
 
-async function runProjectTests(dir: string, modulesDir: string, testCmd: string, jail: Jail): Promise<boolean> {
+export async function runProjectTests(dir: string, modulesDir: string, testCmd: string, jail: Jail): Promise<boolean> {
   const tree = await survey(dir)
   const bench = await Bench.raise({ root: dir, modules: modulesDir, paths: tree.files.map((f) => f.path), jail })
   try {

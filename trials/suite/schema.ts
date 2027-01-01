@@ -144,6 +144,8 @@ export interface RunGrade {
   ranked?: string[]
   /** For each finding, the known bugs whose real fix silences its repro. */
   silencedBy?: Record<string, string[]>
+  /** For each finding, the known bugs after whose real fix its repro still shows the bug. Crashes are in neither list. */
+  firesAfter?: Record<string, string[]>
   /** Findings whose repro still fires on repaired code; undefined when not measured. */
   falseAlarmsOnRepaired?: number
   costUsd: number
@@ -212,15 +214,17 @@ export function validateSplitByProject(manifest: SuiteManifest): void {
 export const activeBugsForModel = (key: BugKeyEntry[], model?: string): BugKeyEntry[] =>
   key.filter((bug) => !model || !(bug.quarantined ?? []).some((q) => q.model === model))
 
-/** The bugs that a run over `scope` could have found: at least one file of the real fix lies inside it. */
+/** The bugs that a run over `scope` could have found: a file of the real fix lies inside it. No scope is the whole project. */
 export const bugsInScope = (key: BugKeyEntry[], scope: readonly string[]): BugKeyEntry[] =>
-  key.filter((bug) =>
-    bug.src.some((file) =>
-      scope.some((path) => {
-        const clean = path.endsWith("/") ? path.slice(0, -1) : path
-        return clean === "." || file === clean || file.startsWith(`${clean}/`)
-      }),
-    ),
+  key.filter(
+    (bug) =>
+      scope.length === 0 ||
+      bug.src.some((file) =>
+        scope.some((path) => {
+          const clean = path.endsWith("/") ? path.slice(0, -1) : path
+          return file === clean || file.startsWith(`${clean}/`)
+        }),
+      ),
   )
 
 /** Computes spread statistics across runs (min, median, max, population std, optional union). */

@@ -434,7 +434,7 @@ function applyEdits(text: string, edits: Edit[]): string {
   return out
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "vendor"])
+const SKIP_DIRS = new Set([".git", "node_modules", ".venv"])
 
 /** Underscore names that more than one Python file mentions: another module may import them, so they stay. */
 async function sharedPythonNames(root: string): Promise<Set<string>> {

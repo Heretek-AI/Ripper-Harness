@@ -267,15 +267,21 @@ def ensure_worker_tree(suite: Path, repo: Path, base: str, worker_id: int, cfg: 
     nm_src = cfg.get("node_modules_src")
     if nm_src and Path(nm_src).exists() and not (wt / "node_modules").exists():
         (wt / "node_modules").symlink_to(nm_src)
+    if "install" in cfg and (wt / "node_modules").is_symlink():
+        (wt / "node_modules").unlink()
     if "install" in cfg and not (wt / "node_modules").exists():
         with lock:
             sp.run(cfg["install"], cwd=wt, check=True, capture_output=True)
     return wt
 
 
+# Goes up whenever the same commit could be judged differently, so that verdicts of an older version are not reused.
+EVALUATION = 2
+
+
 def _pass_fingerprint(project: str, base: str, cutoff: str, candidates: list[dict]) -> dict:
     hashes = sorted(c["h"] for c in candidates)
-    digest = hashlib.sha256(json.dumps([project, base, cutoff, hashes]).encode()).hexdigest()[:16]
+    digest = hashlib.sha256(json.dumps([project, base, cutoff, hashes, EVALUATION]).encode()).hexdigest()[:16]
     return {"project": project, "base": base, "cutoff": cutoff, "digest": digest, "count": len(hashes)}
 
 
@@ -309,7 +315,15 @@ def run_pass(
             work_queue.put({**item, "base": base})
     lock = threading.Lock()
 
+    failures: list[BaseException] = []
+
     def worker(worker_id: int) -> None:
+        try:
+            work(worker_id)
+        except BaseException as error:  # a thread dies silently, and the key would be exported without its share
+            failures.append(error)
+
+    def work(worker_id: int) -> None:
         wt = ensure_worker_tree(suite, repo, base, worker_id, cfg, lock)
         while time.time() - started < budget:
             try:
@@ -328,6 +342,8 @@ def run_pass(
         t.start()
     for t in threads:
         t.join()
+    if failures:
+        raise failures[0]
     print(
         f"[{cfg['id']}] pass {pass_num}: {len(done)}/{len(candidates)}",
         dict(collections.Counter(v["why"] for v in done.values())),

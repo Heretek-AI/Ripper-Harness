@@ -55,22 +55,37 @@ async function loadKey(path: string): Promise<BugKeyEntry[]> {
 }
 
 /** Without one answer from the model there was no test, and its empty report would pass for a score of zero. */
-export const answered = (ledger: string): boolean => ledger.split("\n").some((line) => line.split("\t")[2] === "200")
+export const answered = (ledger: string): boolean =>
+  ledger.split("\n").some((line) => ["200", "replay"].includes(line.split("\t")[2] ?? ""))
 
-/** Starts a run unless it is finished already. What an interrupted try left behind is moved aside, never mixed in. */
-async function runOnce(runDir: string, start: () => Promise<void>): Promise<void> {
+/**
+ * Starts a run unless the same one is finished already, and refuses what is no result. `setup` is everything that
+ * could change the outcome: a finished run is only good for the setup it was made with. What an interrupted try left
+ * behind is moved aside, never mixed in.
+ */
+export async function runOnce(runDir: string, setup: unknown, start?: () => Promise<void>): Promise<void> {
   const done = Bun.file(join(runDir, "done"))
-  if (await done.exists()) return
+  const asked = JSON.stringify(setup, null, 2)
+  if (await done.exists()) {
+    if ((await done.text()) !== asked)
+      throw new Error(`${runDir} was made with another setup, see "done" there. Name a new --out.`)
+    return
+  }
+  if (!start) throw new Error(`${runDir} holds no finished run to grade.`)
   if (await isDirectory(runDir)) await rename(runDir, `${runDir}-stopped-${Date.now()}`)
   await start()
-  const calls = await Bun.file(join(runDir, "tap", "ledger.tsv"))
-    .text()
-    .catch(() => "")
-  if (!answered(calls))
+  const read = (name: string) =>
+    Bun.file(join(runDir, name))
+      .text()
+      .catch(() => "")
+  if (!answered(await read("tap/ledger.tsv")))
     throw new Error(
       `${runDir}: the model answered no call, so nothing was tested. Look at tap/ there, often the key has expired.`,
     )
-  await Bun.write(done, new Date().toISOString())
+  // The batch scripts end well whatever happened. From 128 on, a signal ended the run; 124 is its own time limit.
+  const exit = Number((await read("exit")) || Number.NaN)
+  if (!(exit < 128)) throw new Error(`${runDir} was interrupted (exit ${exit}). Start the command again to repeat it.`)
+  await Bun.write(done, asked)
 }
 
 /** Reads total spend from tap.ts's ledger.tsv and elapsed seconds from start/end timestamps. */
@@ -221,6 +236,22 @@ function parseCliConfig(): RunnerConfig {
   return config
 }
 
+/** What has to be the same for a finished run to count as this one. */
+const setupOf = (cfg: RunnerConfig, spec: CaseSpec) => ({
+  baseSha: spec.baseSha,
+  scope: spec.scope[cfg.size],
+  model: cfg.model,
+  effort: cfg.effort,
+  cap: cfg.cap,
+})
+
+/** The commit of a Ripper checkout, with a mark of what was changed in `src` since. */
+async function versionOf(dir: string): Promise<string> {
+  const git = (...args: string[]) => new Response(Bun.spawn(["git", "-C", dir, ...args]).stdout).text()
+  const changed = (await git("diff", "HEAD", "--", "src")) + (await git("status", "--porcelain", "--", "src"))
+  return (await git("rev-parse", "HEAD")).trim() + (changed && `+${Bun.hash(changed).toString(36)}`)
+}
+
 async function runRipperSetups(
   cfg: RunnerConfig,
   spec: CaseSpec,
@@ -238,27 +269,23 @@ async function runRipperSetups(
     for (let i = 1; i <= cfg.runsCount; i++) {
       const runName = `${setup}-${i}`
       const runDir = assertWithin(paths.caseOut, join(paths.caseOut, runName), "runDir")
-      if (!cfg.gradeOnly) {
-        const port = String(portRef.next++)
-        await runOnce(runDir, () =>
-          execChecked(
-            [
-              join(cfg.batchDir, "ripper.sh"),
-              cfg.ripper,
-              paths.repoDir,
-              runDir,
-              cfg.model,
-              cfg.effort,
-              String(cfg.cap),
-              port,
-              settings,
-              ...scope,
-            ],
-            {},
-            `${spec.id}/${runName}`,
-          ),
+      const port = String(portRef.next++)
+      const args = [cfg.model, cfg.effort, String(cfg.cap), port, settings, ...scope]
+      const start = () =>
+        execChecked(
+          [join(cfg.batchDir, "ripper.sh"), cfg.ripper, paths.repoDir, runDir, ...args],
+          {},
+          `${spec.id}/${runName}`,
         )
-      }
+      await runOnce(
+        runDir,
+        {
+          ...setupOf(cfg, spec),
+          settings: settings && (await Bun.file(settings).json()),
+          ripper: await versionOf(cfg.ripper),
+        },
+        cfg.gradeOnly ? undefined : start,
+      )
       const reportFile = Bun.file(join(runDir, "report.json"))
       if (!(await reportFile.exists())) throw new Error(`Missing report.json for ${spec.id}/${runName}.`)
       const report = (await reportFile.json()) as AuditReport
@@ -316,24 +343,18 @@ async function runOpenCodeBaseline(
   for (let i = 1; i <= cfg.runsCount; i++) {
     const runName = `opencode-${i}`
     const runDir = assertWithin(paths.caseOut, join(paths.caseOut, runName), "opencode runDir")
-    if (!cfg.gradeOnly) {
-      await runOnce(runDir, () =>
-        execChecked(
-          [
-            join(cfg.batchDir, "run.sh"),
-            paths.repoDir,
-            promptPath,
-            runDir,
-            cfg.model,
-            cfg.effort,
-            String(cfg.cap),
-            String(cfg.minutes),
-          ],
-          { OCLI: cfg.opencode },
-          `${spec.id}/${runName}`,
-        ),
+    const limits = [cfg.model, cfg.effort, String(cfg.cap), String(cfg.minutes)]
+    const start = () =>
+      execChecked(
+        [join(cfg.batchDir, "run.sh"), paths.repoDir, promptPath, runDir, ...limits],
+        { OCLI: cfg.opencode },
+        `${spec.id}/${runName}`,
       )
-    }
+    await runOnce(
+      runDir,
+      { ...setupOf(cfg, spec), minutes: cfg.minutes, prompt: await Bun.file(promptPath).text() },
+      cfg.gradeOnly ? undefined : start,
+    )
     // A run that wrote nothing down has found nothing. That is a result, and no reason to lose the others.
     const findings = await Bun.file(join(runDir, "box", "FINDINGS.md"))
       .text()
@@ -359,11 +380,12 @@ async function runOpenCodeBaseline(
 
 /** How many findings both judges matched to a known bug although its real fix leaves their repro firing. */
 export function survivingTheirFix(own: MatchEntry[], grade: RunGrade, key: BugKeyEntry[]): number {
-  const repaired = new Set(key.filter((bug) => bug.fixDiff).map((bug) => bug.id))
+  const known = new Set(key.map((bug) => bug.id))
   return own.filter(({ index, rulings: [a, b] }) => {
-    const silenced = grade.silencedBy?.[grade.ranked?.[index] ?? ""] ?? []
-    const named = Object.keys(a ?? {}).filter((id) => b?.[id] && repaired.has(id))
-    return named.length > 0 && !named.some((id) => silenced.includes(id))
+    const finding = grade.ranked?.[index] ?? ""
+    const named = Object.keys(a ?? {}).filter((id) => b?.[id] && known.has(id))
+    const among = (bugs?: string[]) => named.some((id) => bugs?.includes(id))
+    return among(grade.firesAfter?.[finding]) && !among(grade.silencedBy?.[finding])
   }).length
 }
 
