@@ -83,11 +83,13 @@ def all_project_configs(suite: Path) -> dict[str, dict]:
         "cmd": lambda fs: [find_bun(), "test", "--timeout", "20000", *["./" + f[len(OPENCODE_CORE_PREFIX) :] for f in fs]],
         "env": {"OPENCODE_TEST_HOME": "{home}"},
         "fails": lambda o: [strip_bun_duration(m) for m in BUN_FAIL_RE.findall(o)],
-        "broken": lambda o: "error: Cannot find module" in o or "SyntaxError:" in o,
-        "ro_deps": [suite / "opencode-base" / "node_modules"],
-        "node_modules_src": suite / "opencode-base" / "node_modules",
+        # A test may well print a SyntaxError of its own. This is what Bun says when a file did not load.
+        "broken": lambda o: "error: Cannot find module" in o or "Unhandled error between tests" in o,
+        # Packages have node_modules of their own and link to each other, so every worktree needs its own install.
+        "install": [find_bun(), "install", "--ignore-scripts", "--filter", "@opencode/core"],
     }
     configs["hono"]["ro_deps"] = [suite / "hono-base" / "node_modules"]
+    configs["hono"]["scratch"] = [suite / "hono-base" / "node_modules" / ".vite-temp"]
     configs["hono"]["node_modules_src"] = suite / "hono-base" / "node_modules"
     configs["agents"]["ro_deps"] = [suite / "venv-agents"]
     configs["crush"]["ro_deps"] = [suite / "gopath"]
@@ -183,6 +185,9 @@ def run_isolated_tests(suite: Path, wt: Path, files: list[str], worker_id: int, 
     for dep in cfg.get("ro_deps", []):
         if Path(dep).exists():
             jail += ["--ro-bind", str(dep), str(dep)]
+    for path in cfg.get("scratch", []):
+        path.mkdir(parents=True, exist_ok=True)
+        jail += ["--tmpfs", str(path)]
     jail += [
         "--bind",
         str(wt),
@@ -262,6 +267,9 @@ def ensure_worker_tree(suite: Path, repo: Path, base: str, worker_id: int, cfg: 
     nm_src = cfg.get("node_modules_src")
     if nm_src and Path(nm_src).exists() and not (wt / "node_modules").exists():
         (wt / "node_modules").symlink_to(nm_src)
+    if "install" in cfg and not (wt / "node_modules").exists():
+        with lock:
+            sp.run(cfg["install"], cwd=wt, check=True, capture_output=True)
     return wt
 
 
@@ -329,24 +337,42 @@ def run_pass(
     return done
 
 
-def pick_scopes(entries: list[dict], target_small: int = 12) -> tuple[list[str], list[str]]:
-    """Proposes an affordable `small` scope (dense subdirectories) and `full` scope from confirmed keys."""
-    by_dir: dict[str, list[str]] = collections.defaultdict(list)
-    all_dirs: set[str] = set()
+SOURCE = ("*.ts", "*.tsx", "*.py", "*.go")
+TESTLIKE = re.compile(r"(^|/)(tests?|testdata|__tests__)/|[._-]test\.|_test\.go$|(^|/)test_")
+
+
+def lines_at(repo: Path, commit: str) -> dict[str, int]:
+    """Lines of every source file at `commit`, without tests."""
+    out = LF.git_run(repo, "grep", "-c", "", commit, "--", *SOURCE).stdout.decode(errors="replace")
+    counted = (row.split(":", 1)[1].rsplit(":", 1) for row in out.splitlines())
+    return {path: int(count) for path, count in counted if not TESTLIKE.search(path)}
+
+
+def pick_scopes(entries: list[dict], lines: dict[str, int], small: int = 8_000, full: int = 25_000) -> tuple[list[str], list[str]]:
+    """Chooses folders with the most known bugs for their size, up to a number of lines that is affordable to read.
+
+    Only folders of 1,000 lines or more are offered: a smaller one would tell the auditor where the bug is.
+    """
+    bugs: dict[str, set[str]] = collections.defaultdict(set)
     for entry in entries:
-        dirs = {"/".join(p.split("/")[:3]) if p.count("/") >= 3 else os.path.dirname(p) for p in entry["src"]}
-        for d in dirs:
-            by_dir[d].append(entry["id"])
-            all_dirs.add(d)
-    ranked = sorted(by_dir.items(), key=lambda kv: (-len(set(kv[1])), kv[0]))
-    small: list[str] = []
-    covered: set[str] = set()
-    for folder, ids in ranked:
-        if len(covered) >= target_small and small:
-            break
-        small.append(folder)
-        covered.update(ids)
-    return sorted(small), sorted(all_dirs)
+        for path in entry["src"]:
+            while path := os.path.dirname(path):
+                bugs[path].add(entry["id"])
+    size = {folder: sum(n for path, n in lines.items() if path.startswith(f"{folder}/")) for folder in bugs}
+
+    def within(budget: int) -> list[str]:
+        chosen: list[str] = []
+        left = budget
+        for folder in sorted(bugs, key=lambda f: (-len(bugs[f]) / max(size[f], 1), f)):
+            inside = [c for c in chosen if c.startswith(f"{folder}/")]
+            extra = size[folder] - sum(size[c] for c in inside)
+            if size[folder] < 1_000 or extra > left or any(folder.startswith(f"{c}/") for c in chosen):
+                continue
+            chosen = [c for c in chosen if c not in inside] + [folder]
+            left -= extra
+        return sorted(chosen)
+
+    return within(small), within(full)
 
 
 def export_confirmed_key(
@@ -355,6 +381,7 @@ def export_confirmed_key(
     base: str,
     candidate_hashes: set[str],
     passes: list[dict],
+    lines: dict[str, int],
 ) -> tuple[Path, list[dict]]:
     """Intersects all passes over the current candidate set so only zero-flake KEY commits enter the key."""
     key_dir = suite / "keys" / project
@@ -401,7 +428,7 @@ def export_confirmed_key(
         json.dumps({"project": canonical_project(project), "baseSha": base, "bugs": entries}, indent=2),
         encoding="utf-8",
     )
-    small, full = pick_scopes(entries)
+    small, full = pick_scopes(entries, lines)
     (key_dir / "scopes.json").write_text(
         json.dumps(
             {
@@ -440,7 +467,9 @@ def write_manifest(suite: Path, cutoff: str, open_projects: list[str], sealed_pr
             meta = json.loads(scopes_path.read_text(encoding="utf-8"))
             case_id = meta.get("id", scopes_path.parent.name)
             proj = canonical_project(meta.get("project", case_id))
-            if proj in open_canon:
+            if meta.get("kind") == "intent":
+                half = meta["half"]
+            elif proj in open_canon:
                 half = "open"
             elif proj in sealed_canon:
                 half = "sealed"
@@ -450,7 +479,7 @@ def write_manifest(suite: Path, cutoff: str, open_projects: list[str], sealed_pr
                 {
                     "id": case_id,
                     "project": proj,
-                    "kind": "later-fix",
+                    "kind": meta.get("kind", "later-fix"),
                     "half": half,
                     "repoPath": f"checkouts/{case_id}",
                     "baseSha": meta["baseSha"],
@@ -501,7 +530,7 @@ def main() -> None:
             run_pass(suite, repo, base, args.cutoff, candidates, cfg, i + 1, args.workers, args.seconds)
             for i in range(args.passes)
         ]
-        export_confirmed_key(suite, cfg["id"], base, {c["h"] for c in candidates}, passes)
+        export_confirmed_key(suite, cfg["id"], base, {c["h"] for c in candidates}, passes, lines_at(repo, base))
 
     if args.write_manifest:
         write_manifest(suite, args.cutoff, args.open, args.sealed)

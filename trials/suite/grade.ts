@@ -7,11 +7,13 @@
 //      `bug` to `fixed`. Never count the reverse (finding's cure turning the key's check), because
 //      a cure that refuses everything passes falsely.
 //   3. False alarms on repaired code: re-run quiet-verified repros on the repaired tree; any that
-//      still print `bug` count as false alarms (left undefined when repaired code is not supplied).
-//   4. Primary metric: known bugs in the first 10 ranked results, plus spread across runs.
+//      still print `bug` are counted (left undefined when repaired code is not supplied). That count
+//      includes real bugs nobody has repaired yet, so the report shows `survivesFix` instead.
+//   4. Primary metric: known bugs in the first 10 findings, plus spread across runs. Every setup is
+//      read by the same two blind judges; what the real fix silences is shown beside it.
 import { cp, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { Bench, type Jail } from "../../src/core/bench.ts"
 import { fire, saidOnly } from "../../src/core/probe.ts"
 import { applyCure } from "../../src/core/proof.ts"
@@ -95,10 +97,34 @@ export function topRanked(
   return ordered.slice(0, limit).flatMap((c) => c.findings.filter((f) => standingIds.has(f.id)))
 }
 
+/**
+ * Findings in the order they count, each of them one slot: the first of every place, then the others.
+ * Plain OpenCode gets one slot for one finding, so a place that carries many proofs may not take all of them along.
+ */
+export function oneSlotEach(placesInOrder: Finding[], all: Finding[]): Finding[] {
+  const placeOf = new Map(clusterPlaces(all).flatMap((place) => place.findings.map((f) => [f.id, place] as const)))
+  const seen = new Set<PlaceCluster | undefined>()
+  const first: Finding[] = []
+  const rest: Finding[] = []
+  for (const finding of placesInOrder) {
+    const place = placeOf.get(finding.id)
+    ;(seen.has(place) ? rest : first).push(finding)
+    seen.add(place)
+  }
+  return [...first, ...rest]
+}
+
+/** Installed dependencies are mounted from the original, so a copy does without them. */
+const DEPENDENCIES = new Set(["node_modules", ".venv", "vendor"])
+
 /** Applies a unified diff to a temporary copy of `baseDir`, returning the copy directory or undefined if it did not apply. */
 async function withUnifiedFix(baseDir: string, diffText: string): Promise<string | undefined> {
   const dir = await mkdtemp(join(tmpdir(), "ripper-fix-"))
-  await cp(baseDir, dir, { recursive: true })
+  await cp(baseDir, dir, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (from) => !DEPENDENCIES.has(basename(from)),
+  })
   for (const args of [
     ["git", "apply", "--whitespace=nowarn", "-"],
     ["git", "apply", "--3way", "--whitespace=nowarn", "-"],
@@ -249,8 +275,11 @@ export async function gradeRipperReport(opts: GradeRipperOptions): Promise<RunGr
   const collectKnown = (subset: Finding[]) =>
     [...new Set(subset.flatMap((f) => [...(matchedByFinding.get(f.id) ?? [])]))].sort(byAlpha)
 
-  const agreementTop = topRanked(opts.report.findings, standingIds, "agreement", 10)
-  const lengthTop = topRanked(opts.report.findings, standingIds, "length", 10)
+  const inOrder = (order: "agreement" | "length") =>
+    oneSlotEach(topRanked(opts.report.findings, standingIds, order, Number.POSITIVE_INFINITY), opts.report.findings)
+  const ranked = inOrder("agreement")
+  const agreementTop = ranked.slice(0, 10)
+  const lengthTop = inOrder("length").slice(0, 10)
   const severityTop = topRanked(opts.report.findings, standingIds, "severity", 10)
 
   return {
@@ -262,6 +291,9 @@ export async function gradeRipperReport(opts: GradeRipperOptions): Promise<RunGr
     quietDropped,
     top10Known: collectKnown(agreementTop),
     totalKnown: collectKnown(quietHeld),
+    byFix: { top10: collectKnown(agreementTop), total: collectKnown(quietHeld) },
+    ranked: ranked.map((f) => f.id),
+    silencedBy: Object.fromEntries([...matchedByFinding].map(([id, bugs]) => [id, [...bugs]])),
     ...(falseAlarmsOnRepaired !== undefined && { falseAlarmsOnRepaired }),
     costUsd: Number(opts.costUsd.toFixed(4)),
     wallSeconds: Math.round(opts.wallSeconds),
@@ -296,6 +328,18 @@ export function summarizeSuite(
         own.map((r) => r.totalKnown.length),
         unionTotal,
       ),
+      ...(first.known !== undefined && { known: first.known }),
+      ...(own.every((r) => r.byFix) && {
+        byFixTop10: spreadOf(
+          own.map((r) => r.byFix!.top10.length),
+          new Set(own.flatMap((r) => r.byFix!.top10)).size,
+        ),
+        byFixTotal: spreadOf(
+          own.map((r) => r.byFix!.total.length),
+          new Set(own.flatMap((r) => r.byFix!.total)).size,
+        ),
+      }),
+      ...(own.every((r) => r.survivesFix !== undefined) && { survivesFix: spreadOf(own.map((r) => r.survivesFix!)) }),
       ...(measuredAlarms.length > 0 && { falseAlarmsOnRepaired: spreadOf(measuredAlarms) }),
       costUsd: spreadOf(own.map((r) => r.costUsd)),
       wallSeconds: spreadOf(own.map((r) => r.wallSeconds)),
@@ -322,11 +366,13 @@ export function formatMarkdownReport(report: SuiteGradeReport): string {
     "",
     `Model: \`${report.model}\` (effort: \`${report.effort}\`), cutoff: \`${report.manifestCutoff}\`, generated: \`${report.generatedAt}\``,
     "",
-    "| Case | Setup | Runs | Known in first 10 (min/med/max, union) | Known proven (min/med/max, union) | False alarms on repaired | Cost USD | Time (s) |",
-    "|---|---|---:|---|---|---|---|---|",
+    "All numbers are min/median/max over the runs; the union is what the runs found together.",
+    "",
+    "| Case | Setup | Runs | Known bugs | In first 10 (judges) | Anywhere (judges) | In first 10 (real fix) | Anywhere (real fix) | Named, but survives the fix | Cost USD | Time (s) |",
+    "|---|---|---:|---:|---|---|---|---|---|---|---|",
     ...report.summaries.map(
       (s) =>
-        `| ${s.caseId} | ${s.setup} | ${s.runs} | ${fmt(s.top10Known)} | ${fmt(s.totalKnown)} | ${fmt(s.falseAlarmsOnRepaired)} | ${fmt(s.costUsd, true)} | ${fmt(s.wallSeconds)} |`,
+        `| ${s.caseId} | ${s.setup} | ${s.runs} | ${s.known ?? "n/a"} | ${fmt(s.top10Known)} | ${fmt(s.totalKnown)} | ${fmt(s.byFixTop10)} | ${fmt(s.byFixTotal)} | ${fmt(s.survivesFix)} | ${fmt(s.costUsd, true)} | ${fmt(s.wallSeconds)} |`,
     ),
   ]
   return `${lines.join("\n")}\n`

@@ -29,7 +29,7 @@ export interface IntentKeyVerification {
 
 async function applyPatchToCopy(repoDir: string, patch: string): Promise<string | undefined> {
   const dir = await mkdtemp(join(tmpdir(), "ripper-intent-"))
-  await cp(repoDir, dir, { recursive: true })
+  await cp(repoDir, dir, { recursive: true, verbatimSymlinks: true })
   const proc = Bun.spawn(["git", "apply", "--whitespace=nowarn", "-"], {
     cwd: dir,
     stdin: new Blob([patch]),

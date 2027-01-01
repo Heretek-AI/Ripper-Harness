@@ -19,6 +19,7 @@ const DEFAULT_JUDGES: Judge[] = [
 ]
 const AT_ONCE = 12
 const LONGEST = 7000
+const LONGEST_FIX = 3000
 const byAlpha = (a: string, b: string) => a.localeCompare(b)
 
 export type Degree = "whole" | "part"
@@ -86,6 +87,7 @@ function buildBrief(project: string, baseSha: string, key: BugKeyEntry[]): strin
   const known = key.map((k) => {
     const parts = [`### ${k.id}`, k.title, `Files: ${k.src.join(", ")}`]
     if (k.code) parts.push(`Faulty code:\n${k.code}`)
+    if (k.fixDiff) parts.push(`What its repair changed:\n${k.fixDiff.slice(0, LONGEST_FIX)}`)
     if (k.cured?.length) parts.push(`Cured tests: ${k.cured.join("; ")}`)
     if (k.check) parts.push(`Check (${k.bug} -> ${k.fixed}):\n${k.check.trim()}`)
     return parts.join("\n")

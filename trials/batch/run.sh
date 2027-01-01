@@ -30,3 +30,4 @@ timeout "${MINUTES}m" bwrap --unshare-all --die-with-parent --clearenv \
   --setenv OPENCODE_DISABLE_AUTOUPDATE 1 --setenv OPENCODE_DISABLE_MODELS_FETCH 1 --chdir /work/repo \
   bun /inner.ts > "$OUT/out.jsonl" 2> "$OUT/err.log" &
 finish $!
+date +%s > "$OUT/end"

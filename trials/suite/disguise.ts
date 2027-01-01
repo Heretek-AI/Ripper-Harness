@@ -162,12 +162,17 @@ const aliasFor = (scope: string, name: string, seed: string, index: number) => {
  * - In Python, renames only module-level (column-0) `_helper` functions, never class methods.
  * - In Go, single-file mode only strips comments; package-wide Go renames happen in `disguiseDirectory`.
  */
-export function disguiseSource(path: string, text: string, seed = "disguise"): DisguiseResult {
+export function disguiseSource(
+  path: string,
+  text: string,
+  seed = "disguise",
+  shared: ReadonlySet<string> = new Set(),
+): DisguiseResult {
   const family = familyOf(path)
   if (!family) return { text, renamed: {} }
   const stripped = veil(path, text).text
   if (family === "js") return disguiseScript(path, stripped, seed)
-  if (family === "python") return disguisePythonModule(path, stripped, seed)
+  if (family === "python") return disguisePythonModule(path, stripped, seed, shared)
   return { text: stripped, renamed: {} }
 }
 
@@ -313,7 +318,7 @@ function disguiseScript(path: string, text: string, seed: string): DisguiseResul
   for (const name of ctx.shadowed) candidates.delete(name)
   if (candidates.size === 0) return { text, renamed: {} }
 
-  const renamed: Record<string, string> = {}
+  const renamed: Record<string, string> = Object.create(null)
   for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = aliasFor(path, name, seed, i)
 
   const edits: Edit[] = []
@@ -353,16 +358,17 @@ function declaredNames(node: Node): string[] {
 }
 
 /** Renames strictly module-level (column-0) Python `_helper` functions so class methods stay intact. */
-function disguisePythonModule(path: string, text: string, seed: string): DisguiseResult {
+function disguisePythonModule(path: string, text: string, seed: string, shared: ReadonlySet<string>): DisguiseResult {
   const { zones } = lex(text, "python")
   const candidates = new Set<string>()
   for (const m of text.matchAll(/^def\s+(_[a-z][a-z0-9_]{2,})\s*\(/gm)) {
     const name = m[1]!
-    if (zones[m.index] === CODE && !name.endsWith("__") && !PY_GO_KEYWORDS.has(name)) candidates.add(name)
+    if (zones[m.index] === CODE && !name.endsWith("__") && !PY_GO_KEYWORDS.has(name) && !shared.has(name))
+      candidates.add(name)
   }
   if (candidates.size === 0) return { text, renamed: {} }
 
-  const renamed: Record<string, string> = {}
+  const renamed: Record<string, string> = Object.create(null)
   for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = `_${aliasFor(path, name, seed, i)}`
   return { text: replaceCodeIdentifiers(text, zones, renamed), renamed }
 }
@@ -410,7 +416,7 @@ async function disguiseGoPackage(
   for (const f of lexed) scanGoFile(f, candidates, blocked)
   for (const name of blocked) candidates.delete(name)
 
-  const renamed: Record<string, string> = {}
+  const renamed: Record<string, string> = Object.create(null)
   for (const [i, name] of [...candidates].sort(byAlpha).entries()) renamed[name] = aliasFor(dir, name, seed, i)
   const hasRenames = Object.keys(renamed).length > 0
 
@@ -428,7 +434,19 @@ function applyEdits(text: string, edits: Edit[]): string {
   return out
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", ".venv"])
+const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "vendor"])
+
+/** Underscore names that more than one Python file mentions: another module may import them, so they stay. */
+async function sharedPythonNames(root: string): Promise<Set<string>> {
+  const seen = new Set<string>()
+  const shared = new Set<string>()
+  for await (const path of new Bun.Glob("**/*.py").scan({ cwd: root })) {
+    if (path.split("/").some((part) => SKIP_DIRS.has(part))) continue
+    const names = new Set((await Bun.file(join(root, path)).text()).match(/\b_[a-z]\w{2,}/g))
+    for (const name of names) (seen.has(name) ? shared : seen).add(name)
+  }
+  return shared
+}
 
 /**
  * Copies `srcDir` into `dstDir` and disguises source files under `scope` (all source files if empty).
@@ -445,6 +463,8 @@ export async function disguiseDirectory(
   const map = new Map<string, Record<string, string>>()
   const goByDir = new Map<string, { rel: string; to: string; text: string }[]>()
 
+  const shared = await sharedPythonNames(srcDir)
+
   const copyFileEntry = async (rel: string): Promise<void> => {
     const from = join(srcDir, rel)
     const to = join(dstDir, rel)
@@ -460,7 +480,7 @@ export async function disguiseDirectory(
       goByDir.set(pkgDir, [...(goByDir.get(pkgDir) ?? []), { rel, to, text }])
       return
     }
-    const result = disguiseSource(rel, text, seed)
+    const result = disguiseSource(rel, text, seed, shared)
     await writeFile(to, result.text)
     if (Object.keys(result.renamed).length > 0) map.set(rel, result.renamed)
   }

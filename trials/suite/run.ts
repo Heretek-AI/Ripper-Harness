@@ -4,9 +4,11 @@
 //     --model opencode-go/muse-ember-1.1 --effort max --runs 3 --cap 6 --out /tmp/suite-run
 //
 // Runs Ripper and plain OpenCode with the exact same model, effort, cap, scope, and no-network
-// sandbox, three times each by default, grades Ripper via forward-only real-fix execution (and
-// OpenCode via blind dual judges), and prints all 5 metrics including 3-run spread.
-import { appendFile, mkdir, stat } from "node:fs/promises"
+// sandbox, three times each by default. The same two blind judges read the findings of every run
+// in one shuffled pile, so the setups are measured alike; for Ripper, what the real fix silences
+// is shown beside it. Started again with the same --out, it keeps every finished run and every
+// answer of the judges, and goes on where it stopped. `--kind intent` runs the cases with INTENT.md.
+import { appendFile, mkdir, rename, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { parseArgs } from "node:util"
@@ -14,10 +16,12 @@ import { findJail, type Jail } from "../../src/core/bench.ts"
 import type { AuditReport } from "../../src/flow/audit.ts"
 import { formatMarkdownReport, gradeRipperReport, summarizeSuite } from "./grade.ts"
 import { checkDateGuard, checkIsolationGuard } from "./guards.ts"
-import { agreedByJudges, blindMatch, sectionsOf } from "./match.ts"
+import { agreedByJudges, blindMatch, type MatchEntry, sectionsOf } from "./match.ts"
 import {
   activeBugsForModel,
   type BugKeyEntry,
+  bugsInScope,
+  type CaseKind,
   type CaseSpec,
   type RunGrade,
   type SplitHalf,
@@ -74,7 +78,34 @@ function isDirectory(path: string): Promise<boolean> {
 
 async function loadKey(path: string): Promise<BugKeyEntry[]> {
   const raw = (await Bun.file(path).json()) as BugKeyEntry[] | { bugs: BugKeyEntry[] }
-  return Array.isArray(raw) ? raw : raw.bugs
+  const bugs = Array.isArray(raw) ? raw : raw.bugs
+  // The judges are shown what the repair changed, so the patches are read here once for everybody.
+  return Promise.all(
+    bugs.map(async (bug) =>
+      bug.fixDiff || !bug.fixPatch
+        ? bug
+        : { ...bug, fixDiff: await Bun.file(resolveFrom(dirname(path), bug.fixPatch, "fixPatch")).text() },
+    ),
+  )
+}
+
+/** Without one answer from the model there was no test, and its empty report would pass for a score of zero. */
+export const answered = (ledger: string): boolean => ledger.split("\n").some((line) => line.split("\t")[2] === "200")
+
+/** Starts a run unless it is finished already. What an interrupted try left behind is moved aside, never mixed in. */
+async function runOnce(runDir: string, start: () => Promise<void>): Promise<void> {
+  const done = Bun.file(join(runDir, "done"))
+  if (await done.exists()) return
+  if (await isDirectory(runDir)) await rename(runDir, `${runDir}-stopped-${Date.now()}`)
+  await start()
+  const calls = await Bun.file(join(runDir, "tap", "ledger.tsv"))
+    .text()
+    .catch(() => "")
+  if (!answered(calls))
+    throw new Error(
+      `${runDir}: the model answered no call, so nothing was tested. Look at tap/ there, often the key has expired.`,
+    )
+  await Bun.write(done, new Date().toISOString())
 }
 
 /** Reads total spend from tap.ts's ledger.tsv and elapsed seconds from start/end timestamps. */
@@ -110,11 +141,21 @@ function execChecked(cmd: string[], env: Record<string, string | undefined>, lab
 }
 
 /** Creates a baseline OpenCode prompt constrained to the exact same scope paths as Ripper. */
-async function writeScopedOpenCodePrompt(batchDir: string, caseOut: string, scope: string[]): Promise<string> {
+async function writeScopedOpenCodePrompt(
+  batchDir: string,
+  caseOut: string,
+  scope: string[],
+  kind: CaseKind,
+): Promise<string> {
   const basePrompt = await Bun.file(join(batchDir, "plain.md")).text()
-  if (scope.length === 0) return join(batchDir, "plain.md")
-  const scopeList = scope.map((p) => `- ${p}`).join("\n")
-  const scoped = `${basePrompt.trimEnd()}\n\nScope: audit ONLY these paths (ignore files outside them):\n${scopeList}\n`
+  const parts = [basePrompt.trimEnd()]
+  if (kind === "intent")
+    parts.push("`INTENT.md` says what this project is meant to do. A place where the code does not do that is a bug.")
+  if (scope.length > 0)
+    parts.push(
+      `Scope: audit ONLY these paths (ignore files outside them):\n${scope.map((path) => `- ${path}`).join("\n")}`,
+    )
+  const scoped = `${parts.join("\n\n")}\n`
   const promptPath = assertWithin(caseOut, join(caseOut, "opencode-prompt.md"), "scoped prompt")
   await Bun.write(promptPath, scoped)
   return promptPath
@@ -125,7 +166,9 @@ interface RunnerConfig {
   suiteDir: string
   outRoot: string
   half: SplitHalf
+  kind: CaseKind
   size: SuiteSize
+  port: number
   model: string
   effort: string
   runsCount: number
@@ -149,6 +192,7 @@ function parseCliConfig(): RunnerConfig {
       manifest: { type: "string" },
       suite: { type: "string" },
       half: { type: "string", default: "open" },
+      kind: { type: "string", default: "later-fix" },
       size: { type: "string", default: "small" },
       model: { type: "string", default: "opencode-go/muse-ember-1.1" },
       effort: { type: "string", default: "max" },
@@ -174,6 +218,9 @@ function parseCliConfig(): RunnerConfig {
   }
   const half = values.half as SplitHalf
   const size = values.size as SuiteSize
+  const kind = values.kind as CaseKind
+  if (kind !== "later-fix" && kind !== "intent")
+    throw new Error(`--kind must be "later-fix" or "intent", not "${values.kind}".`)
   if (half !== "open" && half !== "sealed") throw new Error(`--half must be "open" or "sealed", not "${values.half}".`)
   if (size !== "small" && size !== "full") throw new Error(`--size must be "small" or "full", not "${values.size}".`)
 
@@ -190,7 +237,9 @@ function parseCliConfig(): RunnerConfig {
     suiteDir,
     outRoot,
     half,
+    kind,
     size,
+    port: Number(values.port),
     model: String(values.model),
     effort: String(values.effort),
     runsCount: Number(values.runs),
@@ -227,113 +276,165 @@ async function runRipperSetups(
       const runName = `${setup}-${i}`
       const runDir = assertWithin(paths.caseOut, join(paths.caseOut, runName), "runDir")
       if (!cfg.gradeOnly) {
-        await execChecked(
-          [
-            join(cfg.batchDir, "ripper.sh"),
-            cfg.ripper,
-            paths.repoDir,
-            runDir,
-            cfg.model,
-            cfg.effort,
-            String(cfg.cap),
-            String(portRef.next++),
-            settings,
-            ...scope,
-          ],
-          {},
-          `${spec.id}/${runName}`,
+        const port = String(portRef.next++)
+        await runOnce(runDir, () =>
+          execChecked(
+            [
+              join(cfg.batchDir, "ripper.sh"),
+              cfg.ripper,
+              paths.repoDir,
+              runDir,
+              cfg.model,
+              cfg.effort,
+              String(cfg.cap),
+              port,
+              settings,
+              ...scope,
+            ],
+            {},
+            `${spec.id}/${runName}`,
+          ),
         )
       }
       const reportFile = Bun.file(join(runDir, "report.json"))
       if (!(await reportFile.exists())) throw new Error(`Missing report.json for ${spec.id}/${runName}.`)
       const report = (await reportFile.json()) as AuditReport
       const { costUsd, wallSeconds } = await readRunCostAndTime(runDir)
-      grades.push(
-        await gradeRipperReport({
-          run: runName,
-          setup,
-          caseId: spec.id,
-          baseDir: paths.repoDir,
-          ...(paths.repairedDir && { repairedDir: paths.repairedDir }),
-          modulesDir: paths.modulesDir,
-          report,
-          key: activeKey,
-          keyDir: dirname(paths.keyPath),
-          model: cfg.model,
-          jail: cfg.jail,
-          costUsd,
-          wallSeconds,
-        }),
-      )
+      const grade = await gradeRipperReport({
+        run: runName,
+        setup,
+        caseId: spec.id,
+        baseDir: paths.repoDir,
+        ...(paths.repairedDir && { repairedDir: paths.repairedDir }),
+        modulesDir: paths.modulesDir,
+        report,
+        key: activeKey,
+        keyDir: dirname(paths.keyPath),
+        model: cfg.model,
+        jail: cfg.jail,
+        costUsd,
+        wallSeconds,
+      })
+      await Bun.write(join(runDir, "ranked.json"), JSON.stringify(readable(report, grade.ranked ?? []), null, 2))
+      grades.push(grade)
     }
   }
   return grades
+}
+
+/** What the judges get to read of Ripper's findings, in the order they count. Nothing in it says who found it. */
+function readable({ findings }: AuditReport, ranked: string[]): { issues: Record<string, string>[] } {
+  const byId = new Map(findings.map((finding) => [finding.id, finding]))
+  return {
+    issues: ranked.map((id) => {
+      const { accusation: a, summary } = byId.get(id)!
+      return {
+        title: a.title,
+        location: `${a.file}:${a.lines.join("-")}`,
+        violates: a.excerpt,
+        impact: a.why,
+        repro: summary ?? "",
+      }
+    }),
+  }
 }
 
 async function runOpenCodeBaseline(
   cfg: RunnerConfig,
   spec: CaseSpec,
   paths: { repoDir: string; caseOut: string },
-  activeKey: BugKeyEntry[],
 ): Promise<RunGrade[]> {
   if (cfg.skipOpencode) return []
   if (!cfg.gradeOnly && !cfg.opencode)
     throw new Error("Plain OpenCode baseline requires --opencode / OCLI (or pass --skip-opencode).")
 
-  const promptPath = await writeScopedOpenCodePrompt(cfg.batchDir, paths.caseOut, spec.scope[cfg.size])
-  const completed: { name: string; path: string; dir: string }[] = []
+  const promptPath = await writeScopedOpenCodePrompt(cfg.batchDir, paths.caseOut, spec.scope[cfg.size], spec.kind)
+  const grades: RunGrade[] = []
   for (let i = 1; i <= cfg.runsCount; i++) {
     const runName = `opencode-${i}`
     const runDir = assertWithin(paths.caseOut, join(paths.caseOut, runName), "opencode runDir")
     if (!cfg.gradeOnly) {
-      await execChecked(
-        [
-          join(cfg.batchDir, "run.sh"),
-          paths.repoDir,
-          promptPath,
-          runDir,
-          cfg.model,
-          cfg.effort,
-          String(cfg.cap),
-          String(cfg.minutes),
-        ],
-        { OCLI: cfg.opencode },
-        `${spec.id}/${runName}`,
+      await runOnce(runDir, () =>
+        execChecked(
+          [
+            join(cfg.batchDir, "run.sh"),
+            paths.repoDir,
+            promptPath,
+            runDir,
+            cfg.model,
+            cfg.effort,
+            String(cfg.cap),
+            String(cfg.minutes),
+          ],
+          { OCLI: cfg.opencode },
+          `${spec.id}/${runName}`,
+        ),
       )
     }
-    const findingsPath = join(runDir, "box", "FINDINGS.md")
-    if (!(await Bun.file(findingsPath).exists())) throw new Error(`Missing FINDINGS.md for ${spec.id}/${runName}.`)
-    completed.push({ name: runName, path: findingsPath, dir: runDir })
-  }
-
-  const matched = await blindMatch({
-    project: spec.project,
-    baseSha: spec.baseSha,
-    key: activeKey,
-    runs: completed.map(({ name, path }) => ({ name, path })),
-    outPath: assertWithin(paths.caseOut, join(paths.caseOut, "opencode-match.json"), "opencode match"),
-  })
-
-  const grades: RunGrade[] = []
-  for (const run of completed) {
-    const { top10, total } = agreedByJudges(matched.entries, run.name)
-    const { costUsd, wallSeconds } = await readRunCostAndTime(run.dir)
-    const totalFindings = sectionsOf(await Bun.file(run.path).text()).length
-    // Omit falseAlarmsOnRepaired rather than fabricating 0 when prose baseline was not run on repaired code.
+    // A run that wrote nothing down has found nothing. That is a result, and no reason to lose the others.
+    const findings = await Bun.file(join(runDir, "box", "FINDINGS.md"))
+      .text()
+      .catch(() => "")
+    if (!findings) console.error(`${spec.id}/${runName} left no FINDINGS.md and counts as no findings.`)
+    await Bun.write(join(runDir, "ranked.md"), findings)
+    const { costUsd, wallSeconds } = await readRunCostAndTime(runDir)
     grades.push({
-      run: run.name,
+      run: runName,
       setup: "opencode",
       caseId: spec.id,
-      findingsTotal: totalFindings,
+      findingsTotal: sectionsOf(findings).length,
       quietHeld: 0,
       quietDropped: 0,
-      top10Known: top10,
-      totalKnown: total,
+      top10Known: [],
+      totalKnown: [],
       costUsd,
       wallSeconds,
     })
   }
   return grades
+}
+
+/** How many findings both judges matched to a known bug although its real fix leaves their repro firing. */
+export function survivingTheirFix(own: MatchEntry[], grade: RunGrade, key: BugKeyEntry[]): number {
+  const repaired = new Set(key.filter((bug) => bug.fixDiff).map((bug) => bug.id))
+  return own.filter(({ index, rulings: [a, b] }) => {
+    const silenced = grade.silencedBy?.[grade.ranked?.[index] ?? ""] ?? []
+    const named = Object.keys(a ?? {}).filter((id) => b?.[id] && repaired.has(id))
+    return named.length > 0 && !named.some((id) => silenced.includes(id))
+  }).length
+}
+
+/** Lets the two blind judges read all runs of a case in one pile and puts what they see into the grades. */
+async function judgeCase(
+  spec: CaseSpec,
+  caseOut: string,
+  grades: RunGrade[],
+  activeKey: BugKeyEntry[],
+): Promise<RunGrade[]> {
+  // Another key asks the judges something else, so it gets a file of its own.
+  const asked = Bun.hash(JSON.stringify(activeKey)).toString(36)
+  const { entries, dollars } = await blindMatch({
+    project: spec.project,
+    baseSha: spec.baseSha,
+    key: activeKey,
+    runs: grades.map(({ run, setup }) => ({
+      name: run,
+      path: join(caseOut, run, setup === "opencode" ? "ranked.md" : "ranked.json"),
+    })),
+    outPath: assertWithin(caseOut, join(caseOut, `judges-${asked}.json`), "answers of the judges"),
+  })
+  console.error(`${spec.id}: the judges read ${entries.length} findings for $${dollars.toFixed(3)}.`)
+  return grades.map((grade) => {
+    const { top10, total } = agreedByJudges(entries, grade.run)
+    const own = entries.filter((entry) => entry.run === grade.run)
+    return {
+      ...grade,
+      known: activeKey.length,
+      top10Known: top10,
+      totalKnown: total,
+      ...(grade.silencedBy && { survivesFix: survivingTheirFix(own, grade, activeKey) }),
+    }
+  })
 }
 
 async function runCase(
@@ -361,8 +462,9 @@ async function runCase(
   const isoCheck = await checkIsolationGuard(repoDir, spec.baseSha)
   if (!isoCheck.passed) throw new Error(`Isolation guard failed for ${spec.id}: ${isoCheck.problems.join("; ")}`)
 
-  // Filter quarantined bugs once so Ripper and OpenCode are graded against the exact same active key.
-  const activeKey = activeBugsForModel(rawKey, cfg.model)
+  // One key for every setup: without what this model remembers, and only what lies in the audited scope.
+  const activeKey = bugsInScope(activeBugsForModel(rawKey, cfg.model), spec.scope[cfg.size])
+  if (activeKey.length === 0) throw new Error(`${spec.id} has no known bug left in its ${cfg.size} scope.`)
   const caseOut = assertWithin(cfg.outRoot, join(cfg.outRoot, safeSegment(spec.id, "case id")), "caseOut")
   await mkdir(caseOut, { recursive: true })
 
@@ -373,8 +475,8 @@ async function runCase(
     activeKey,
     portRef,
   )
-  const openCodeGrades = await runOpenCodeBaseline(cfg, spec, { repoDir, caseOut }, activeKey)
-  return [...ripperGrades, ...openCodeGrades]
+  const openCodeGrades = await runOpenCodeBaseline(cfg, spec, { repoDir, caseOut })
+  return judgeCase(spec, caseOut, [...ripperGrades, ...openCodeGrades], activeKey)
 }
 
 async function main(): Promise<void> {
@@ -391,11 +493,11 @@ async function main(): Promise<void> {
     await appendFile(sealedLog, logLine)
   }
 
-  const cases = manifest.cases.filter((c) => c.half === cfg.half && c.kind === "later-fix")
-  if (cases.length === 0) throw new Error(`No later-fix cases found in ${cfg.manifestPath} for half="${cfg.half}".`)
+  const cases = manifest.cases.filter((c) => c.half === cfg.half && c.kind === cfg.kind)
+  if (cases.length === 0) throw new Error(`No ${cfg.kind} cases found in ${cfg.manifestPath} for half="${cfg.half}".`)
 
   await mkdir(cfg.outRoot, { recursive: true })
-  const portRef = { next: 4120 }
+  const portRef = { next: cfg.port }
   const allGrades: RunGrade[] = []
   for (const spec of cases) allGrades.push(...(await runCase(cfg, manifest, spec, portRef)))
 

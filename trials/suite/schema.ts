@@ -77,6 +77,8 @@ export interface IntentStatementKey {
   text: string
   quote: string
   expected: "holds" | "broken" | "not-built"
+  /** For a statement that is broken from the start: the files at fault, so that it counts for a scope. */
+  src?: string[]
   /** Runnable probe that demonstrates `expected` on baseSha without a model. */
   check?: Probe & { holds: string; fails: string }
 }
@@ -128,10 +130,20 @@ export interface RunGrade {
   /** Proven repros that still held 3x serially on a quiet machine. */
   quietHeld: number
   quietDropped: number
-  /** Known bugs matched in the first 10 results (primary metric). */
+  /** How many known bugs of the key lie in the scope that was audited: the "of how many" of every score. */
+  known?: number
+  /** Known bugs that both blind judges see in the first 10 findings (primary metric, the same for every setup). */
   top10Known: string[]
-  /** Known bugs matched across all results. */
+  /** Known bugs that both blind judges see in any finding. */
   totalKnown: string[]
+  /** Known bugs whose real fix silences a finding's own repro. Only setups that bring repros can have it. */
+  byFix?: { top10: string[]; total: string[] }
+  /** Findings that both judges matched to a known bug while their repro still fires with that bug's real fix. */
+  survivesFix?: number
+  /** Ids of the findings that held, in the order they count: one from every place, then the rest. */
+  ranked?: string[]
+  /** For each finding, the known bugs whose real fix silences its repro. */
+  silencedBy?: Record<string, string[]>
   /** Findings whose repro still fires on repaired code; undefined when not measured. */
   falseAlarmsOnRepaired?: number
   costUsd: number
@@ -155,8 +167,12 @@ export interface SuiteGradeReport {
     setup: RunGrade["setup"]
     caseId: string
     runs: number
+    known?: number
     top10Known: SpreadStats
     totalKnown: SpreadStats
+    byFixTop10?: SpreadStats
+    byFixTotal?: SpreadStats
+    survivesFix?: SpreadStats
     /** Present only when at least one run measured repaired-code false alarms. */
     falseAlarmsOnRepaired?: SpreadStats
     costUsd: SpreadStats
@@ -195,6 +211,17 @@ export function validateSplitByProject(manifest: SuiteManifest): void {
 /** Filters out bugs quarantined for `model` by #12 Guard 2, shared equally by Ripper and OpenCode. */
 export const activeBugsForModel = (key: BugKeyEntry[], model?: string): BugKeyEntry[] =>
   key.filter((bug) => !model || !(bug.quarantined ?? []).some((q) => q.model === model))
+
+/** The bugs that a run over `scope` could have found: at least one file of the real fix lies inside it. */
+export const bugsInScope = (key: BugKeyEntry[], scope: readonly string[]): BugKeyEntry[] =>
+  key.filter((bug) =>
+    bug.src.some((file) =>
+      scope.some((path) => {
+        const clean = path.replace(/\/+$/, "")
+        return clean === "." || file === clean || file.startsWith(`${clean}/`)
+      }),
+    ),
+  )
 
 /** Computes spread statistics across runs (min, median, max, population std, optional union). */
 export function spreadOf(perRun: number[], union?: number): SpreadStats {
