@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import type { Settings } from "../src/config.ts"
+import { loadSettings, type Settings } from "../src/config.ts"
 import { veil } from "../src/core/veil.ts"
 import { KNOWN, type KnownDefect, RELIQUARY } from "../src/demo/reliquary.ts"
 import { charge, planted, showing } from "../src/demo/script.ts"
@@ -194,6 +194,13 @@ test("silence from readers who found what was planted is a clean verdict", async
     emit(event)
   }
   expect((await audit(u)).reckoning.verdict).toBe("blind")
+  // Or the settings left them out, which a project cannot do for itself.
+  await using v = await stand({ hunter: keen, confronter: idle, oathbreaker: settleAll, gatekeeper: settleAll })
+  const none = { salt: 0, orders: 0, promises: 0, doors: 0 }
+  await v.write(".ripper/config.json", JSON.stringify({ ...none, lot: 1e6, reserve: 0.4 }))
+  expect(await loadSettings(v.root)).toEqual({ ...v.settings, lot: 900 })
+  Object.assign(v.settings, { ...none, salt: 2 })
+  expect((await audit(v)).reckoning.because).toContain("left out all promises and all doors")
 })
 
 test("a file too long for one reader is shared out, and nobody answers for another's part", async () => {
@@ -379,21 +386,33 @@ test("stopping an audit with --json still prints the report it wrote", async () 
   expect(report.reckoning).toBeDefined()
 })
 
+/** The same model at a fixed price for each turn. */
+const metered = (base: Model, tokensPerTurn: number): Model => ({
+  ...base,
+  open(options) {
+    const inner = base.open(options)
+    const charge = async (turn: ReturnType<typeof inner.say>) => {
+      const res = await turn
+      return { ...res, usage: { input: tokensPerTurn, cached: 0, output: 0 } }
+    }
+    return {
+      say: (brief) => charge(inner.say(brief)),
+      answer: (results, note) => charge(inner.answer(results, note)),
+    }
+  },
+})
+
+test("readers who use up all they get leave enough for everybody after them", async () => {
+  await using s = await stand()
+  s.budget = new Budget(100_000)
+  const { model } = s
+  s.model = (seat) => metered(model(seat), seat === "hunter" ? 50_000 : 100)
+  await audit(s)
+  const turns = (role: string) => s.budget.seats.some((seat) => seat.role === role && seat.turns > 0)
+  expect(["oathbreaker", "gatekeeper", "prosecutor", "arbiter"].filter((role) => !turns(role))).toEqual([])
+})
+
 test("proving holds back a reserve for arbitration and records seat timing and turn exhaustion", async () => {
-  const metered = (base: Model, tokensPerTurn: number): Model => ({
-    ...base,
-    open(options) {
-      const inner = base.open(options)
-      const charge = async (turn: ReturnType<typeof inner.say>) => {
-        const res = await turn
-        return { ...res, usage: { input: tokensPerTurn, cached: 0, output: 0 } }
-      }
-      return {
-        say: (brief) => charge(inner.say(brief)),
-        answer: (results, note) => charge(inner.answer(results, note)),
-      }
-    },
-  })
   const ruled: string[] = []
   const { s, findings } = await tryGates([TEN, HALF, SOUTH], { tokens: 1000, reserve: 0.2 }, (stand) => {
     stand.budget = new Budget(1000)

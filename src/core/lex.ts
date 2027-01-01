@@ -10,17 +10,29 @@ export const COMMENT = 1
 export const STRING = 2
 
 /** `nested` is C whose block comments may contain each other. */
-export type Family = "js" | "c" | "nested" | "python" | "shell" | "hash" | "css" | "dash" | "markup"
+export type Family =
+  | "js"
+  | "c"
+  | "nested"
+  | "php"
+  | "python"
+  | "shell"
+  | "ruby"
+  | "hash"
+  | "css"
+  | "sql"
+  | "lua"
+  | "markup"
 
 // biome-ignore format: a table reads better than fifty lines
 const FAMILY_BY_EXT: Record<string, Family> = {
   ts: "js", tsx: "js", js: "js", jsx: "js", mjs: "js", cjs: "js", mts: "js", cts: "js",
-  go: "c", java: "c", c: "c", h: "c", cc: "c", cpp: "c", hpp: "c", cs: "c", php: "c", zig: "c", proto: "c",
+  go: "c", java: "c", c: "c", h: "c", cc: "c", cpp: "c", hpp: "c", cs: "c", zig: "c", proto: "c", php: "php",
   rs: "nested", kt: "nested", kts: "nested", swift: "nested", scala: "nested", dart: "nested",
   py: "python", pyi: "python",
-  sh: "shell", bash: "shell", zsh: "shell", rb: "hash", pl: "hash", ex: "hash", exs: "hash", nix: "hash",
+  sh: "shell", bash: "shell", zsh: "shell", rb: "ruby", pl: "ruby", ex: "ruby", exs: "ruby", nix: "ruby",
   css: "css", scss: "css", less: "css",
-  sql: "dash", lua: "dash",
+  sql: "sql", lua: "lua",
   html: "markup", vue: "markup", svelte: "markup",
 }
 
@@ -159,14 +171,17 @@ export function lex(text: string, family: Family): Lexed {
         i = comment(i, lineEnd(i))
         continue
       }
-      const quote = text.startsWith('"""', i) ? '"""' : text.startsWith("'''", i) ? "'''" : undefined
+      // A string that is a whole statement is documentation. Its quotes stay so the body still parses.
+      const said = statement ? DOCSTRING.exec(text.slice(i, i + 4)) : undefined
+      const quote = said?.[1] ?? /^(?:"""|''')/.exec(text.slice(i, i + 3))?.[0]
       if (quote) {
-        const end = upTo(quote, i + 3)
-        // A string that is a whole statement is documentation. Its quotes stay so the body still parses.
-        if (statement) {
-          zones.fill(STRING, i, i + 3)
-          comment(i + 3, Math.max(i + 3, end - 3))
-          zones.fill(STRING, Math.max(i + 3, end - 3), end)
+        const from = i + (said?.[0].length ?? quote.length)
+        const end = quote.length === 3 ? upTo(quote, from) : quoted(from - 1, quote, false)
+        const close = Math.max(from, end - quote.length)
+        if (said && (quote.length === 3 || /^[ \t]*(?:[\n\r;#]|$)/.test(text.slice(end, end + 80)))) {
+          zones.fill(STRING, i, from)
+          comment(from, close)
+          zones.fill(STRING, close, end)
         } else string(i, end)
         i = end
         statement = false
@@ -186,9 +201,9 @@ export function lex(text: string, family: Family): Lexed {
     return { zones, comments }
   }
 
-  if (family === "shell" || family === "hash") return HashReader.read(text, family === "shell")
+  if (family === "shell" || family === "ruby" || family === "hash") return HashReader.read(text, family)
 
-  const c = family === "c" || family === "nested"
+  const c = family === "c" || family === "nested" || family === "php"
   const line = LINE_COMMENT[family]
   const blockEnd = (from: number) => {
     if (family !== "nested") return upTo("*/", from + 2)
@@ -199,11 +214,25 @@ export function lex(text: string, family: Family): Lexed {
     }
     return text.length
   }
-  let i = 0
+  /** PHP stands between tags, and the rest of the file is what it prints. A line comment ends at the closing tag too. */
+  const php = (from: number): number => {
+    const length = text.slice(from).search(/<\?(?:php\b|=)/)
+    return length === -1 ? text.length : from + length + 2
+  }
+  const lineCommentEnd = (from: number): number => {
+    const end = lineEnd(from)
+    const close = family === "php" ? text.slice(from, end).indexOf("?>") : -1
+    return close === -1 ? end : from + close
+  }
+  let i = family === "php" ? string(0, php(0)) : 0
   while (i < text.length) {
     const ch = text[i]!
-    if ((c || family === "css") && ch === "/" && text[i + 1] === "*") i = comment(i, blockEnd(i))
-    else if (line && text.startsWith(line, i)) i = comment(i, lineEnd(i))
+    if ((c || family === "css" || family === "sql") && ch === "/" && text[i + 1] === "*") i = comment(i, blockEnd(i))
+    else if (family === "php" && text.startsWith("?>", i)) i = string(i, php(i))
+    else if (family === "php" && ch === "#" && text[i + 1] !== "[") i = comment(i, lineCommentEnd(i))
+    else if (family === "lua" && ch === "[" && /^\[=*\[/.test(text.slice(i, i + 9))) i = string(i, longEnd(text, i))
+    else if (family === "lua" && /^--\[=*\[/.test(text.slice(i, i + 11))) i = comment(i, longEnd(text, i + 2))
+    else if (line && text.startsWith(line, i)) i = comment(i, lineCommentEnd(i))
     else if (ch === '"') i = string(i, quoted(i, ch, false))
     else if (ch === "`" && c) i = string(i, upTo("`", i + 1))
     else if (ch === "'") {
@@ -226,7 +255,17 @@ export function blank(text: string, spans: Span[]): string {
   return out + text.slice(last)
 }
 
-const LINE_COMMENT: Partial<Record<Family, string>> = { c: "//", nested: "//", dash: "--" }
+const LINE_COMMENT: Partial<Record<Family, string>> = { c: "//", nested: "//", php: "//", sql: "--", lua: "--" }
+
+/** How a string starts that can be documentation in Python. */
+const DOCSTRING = /^[rRuU]?("""|'''|"|')/
+
+/** Where a long bracket of Lua closes: `[[ ]]`, `[==[ ]==]`. */
+function longEnd(text: string, from: number): number {
+  const [open] = /^\[=*\[/.exec(text.slice(from, from + 9))!
+  const at = text.indexOf(open.replaceAll("[", "]"), from + open.length)
+  return at === -1 ? text.length : at + open.length
+}
 
 const RAW = new Set(["script", "style", "textarea", "title"])
 
@@ -257,17 +296,19 @@ class HashReader {
   private readonly open: ('"' | ")" | "}")[] = []
   private readonly heredocs: string[] = []
   private at = 0
+  private readonly shell: boolean
 
   private constructor(
     private readonly text: string,
-    private readonly shell: boolean,
+    private readonly family: "shell" | "ruby" | "hash",
     private readonly quotes: boolean,
   ) {
+    this.shell = family === "shell"
     this.zones = new Uint8Array(text.length)
   }
 
-  static read(text: string, shell: boolean): Lexed {
-    return new HashReader(text, shell, true).read() ?? new HashReader(text, shell, false).read()!
+  static read(text: string, family: "shell" | "ruby" | "hash"): Lexed {
+    return new HashReader(text, family, true).read() ?? new HashReader(text, family, false).read()!
   }
 
   private read(): Lexed | undefined {
@@ -335,8 +376,11 @@ class HashReader {
     const before = text[at - 1] ?? "\n"
     const next = text.indexOf("\n", at)
     const end = next === -1 ? text.length : next
-    const alone = text.slice(text.lastIndexOf("\n", at - 1) + 1, at).trim() === "" || at === 0
-    if (alone || (this.quotes && this.shell && /[\s;]/.test(before))) {
+    const ahead = at === 0 ? "" : text.slice(text.lastIndexOf("\n", at - 1) + 1, at)
+    // Only a regular expression or a word list can hold a loose `#` here, and both need one of these to start.
+    const plain =
+      this.family === "ruby" && /\s/.test(before) && !/[/%~]|\b(?:q[qrwx]?|[msy]|tr)\s?[^\w\s=.,;)\]]/.test(ahead)
+    if (ahead.trim() === "" || (this.quotes && ((this.shell && /[\s;]/.test(before)) || plain))) {
       this.comments.push({ start: at, end })
       this.zones.fill(COMMENT, at, end)
       this.at = end

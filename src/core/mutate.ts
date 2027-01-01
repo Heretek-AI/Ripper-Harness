@@ -140,7 +140,7 @@ function sitesIn(text: string, family: Family, subtleOnly: boolean): Site[] {
 }
 
 /** Compilers of these languages reject a name that nothing uses, and then the hole gives itself away. */
-const STRICT: ReadonlySet<Family> = new Set(["c", "nested"])
+const STRICT: ReadonlySet<Family> = new Set(["c", "nested", "php"])
 
 /** Whether every name in what is taken out is still used nearby. */
 function stillUsed(text: string, start: number, end: number): boolean {

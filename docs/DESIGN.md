@@ -38,9 +38,11 @@ An instruction competes with the story. So every rule below is something the har
 8. **Judge.** An arbiter sees a location, a command and what it printed. It does not see who accused, or why. It can call the behaviour a defect, deliberate or unreachable. It cannot remove a proven finding, only mark it `disputed`.
 9. **Reckon.** The planted defects are counted by kind, and the verdict follows from the count.
 
+All stages draw on one budget. Hunt and confront may use 45% of it, and all reading together 70%. `reserve` keeps a share back from the proofs for the arbiter. What a stage does not use goes to the next.
+
 ### Blinding
 
-`src/core/veil.ts` blanks comments in place, so line numbers stay true. Comments that change the program, such as `//go:build`, stay. So does the fact that a check was switched off: `// eslint-disable-line no-eval -- reviewed by security` becomes `// eslint-disable-line no-eval`, and the excuse joins the other statements. Tests, documents and history are never copied. Dependencies are mounted from the real tree and are not blinded.
+`src/core/veil.ts` blanks comments in place, so line numbers stay true. Comments that change the program, such as `//go:build`, stay, but only when they are written the way their tool reads them: `// go: reviewed` is a comment like any other. In YAML and TOML a parser decides what is a comment. So does the fact that a check was switched off: `// eslint-disable-line no-eval -- reviewed by security` becomes `// eslint-disable-line no-eval`, and the excuse joins the other statements. Tests, documents and history are never copied. Dependencies are mounted from the real tree and are not blinded.
 
 ### Salt
 
@@ -57,12 +59,16 @@ An accusation is thrown out unless all of this holds. A prosecutor is told what 
 | The quoted lines are in the file | Accusing code that does not exist |
 | The repro says `BUG` on untouched code | Repros that never worked |
 | It says `FIXED` once the cure is applied, and nothing else is changed | Repros that print the verdict without looking |
-| It still says `BUG` on a copy that was only reformatted | Repros that search the source text |
+| It still says `BUG` on a copy that was only reformatted and has no comments | Repros that search the source text for the defect |
+| It still says `FIXED` on such a copy of the cured file | Repros that search the source text for the cure |
+| It does not say `FIXED` when the file cannot be loaded at all | Repros that take every failure for good news, which a cure that breaks the file would satisfy |
+| The cure changes code, and takes at most 12 lines with it that nobody accused, and never half of the file | Cures that mend a comment, or throw out the code around the defect |
+| The words are printed to standard output | Crashes that quote a line of the repro |
 | Asked again, eight more times each way if it is quick, it never changes its mind | Repros that flip a coin |
 | The cure does not contain the words of the good outcome | Cures that print the good news themselves |
 | Repro files live in `.repro/` | Repros that overwrite the code they test |
 
-Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew, and everywhere else only the spacing changes. A repro that searches the text and ignores spaces could still get through, in JavaScript and TypeScript too if the code it looks for comes out as it was.
+Lines that cannot be written in another way, and files in a format Ripper cannot rewrite, cannot be accused. JavaScript and TypeScript are printed anew. Comments or line breaks go into the gaps there and in the C family, Python and shell, and everywhere else only the spacing changes. A repro that searches the text and leaves out everything a compiler would leave out could still get through.
 
 Two accusations are the same defect when each cure also satisfies the repro of the other, and they are at most 40 lines apart. One way is not enough: a cure that refuses everybody mends whatever else is wrong behind that door. In recorded runs on `fa59b71`, one such cure had swallowed defects thousands of lines away. So every accusation gets a trial, unless its cure is the same change.
 

@@ -3,14 +3,18 @@
 //   1. The cited lines must exist, word for word.
 //   2. The repro prints BUG on the untouched code.
 //   3. With the accused lines replaced by the cure, it prints FIXED instead.
-//   4. On a reformatted twin of the file (same program, different text) it still prints BUG.
+//   4. On a reformatted twin of the file (same program, different text, no comments) it still
+//      prints BUG, and on such a twin of the cured file it still prints FIXED.
 //      Code that cannot be written differently cannot be accused.
-//   5. Asked again, both ways, it never changes its mind.
+//   5. With a file in its place that cannot be loaded, it does not print FIXED.
+//   6. Asked again, both ways, it never changes its mind.
 //
-// Step 3 is what a fabricated repro cannot do: `echo BUG` never turns into FIXED,
-// and a cure that merely breaks the file never prints FIXED. Step 4 catches a
-// repro that greps the source for a string instead of running it.
+// Step 3 is what a fabricated repro cannot do: `echo BUG` never turns into FIXED. Step 4
+// catches a repro that greps the source for the defect or for its cure instead of running
+// it. Step 5 catches one that takes every failure for good news, which a cure that breaks
+// the file would satisfy.
 import type { Bench, Receipt } from "./bench.ts"
+import { sameData } from "./data.ts"
 import { CODE, type Family, familyOf, lex } from "./lex.ts"
 import { blurred, type Echo, fire, type Probe, saidOnly, steady, strayFile } from "./probe.ts"
 import { compile, sameProgram } from "./program.ts"
@@ -37,7 +41,15 @@ export type Repro = Probe & { bug: string; fixed: string }
 
 export type Accusation = Charge & { repro: Repro }
 
-export type Ruling = "proven" | "misquoted" | "inadmissible" | "no-signal" | "flaky" | "not-causal" | "reads-text"
+export type Ruling =
+  | "proven"
+  | "misquoted"
+  | "inadmissible"
+  | "no-signal"
+  | "flaky"
+  | "not-causal"
+  | "reads-text"
+  | "blind-cure"
 
 export interface Verdict {
   ruling: Ruling
@@ -72,7 +84,14 @@ export function objection(
     return inadmissible(`The cure must replace a range of lines inside ${file}.`)
   if (cure.end < lines[0] - 40 || cure.start > lines[1] + 40)
     return inadmissible("The cure must touch the accused code, not something far from it.")
-  if (twinOf(file, original, reach(charge)) === undefined)
+  const taken = collateral(charge, all)
+  if (taken > COLLATERAL || taken > all.filter(isCode).length / 2)
+    return inadmissible(
+      `The cure removes ${taken} lines that are not accused. Change what is wrong and keep the rest, or accuse all of it.`,
+    )
+  if (idle(file, original, applyCure(original, cure)))
+    return inadmissible("The cure changes no code. What a comment or the spacing says does not mend anything.")
+  if (disguised(file, original, reach(charge)) === undefined)
     return inadmissible(
       "There is no other way to write these lines, so a repro that only searches the text could not be told from one that runs the code. Accuse and cure a longer stretch.",
     )
@@ -84,6 +103,49 @@ const reach = ({ lines, cure }: Charge): [number, number] => [
   Math.min(lines[0], cure.start),
   Math.max(lines[1], cure.end),
 ]
+
+/** A cure may take this many lines with it that nobody accused, and no more than half of the file. */
+const COLLATERAL = 12
+
+/** More than a bracket. */
+const isCode = (line: string): boolean => line.trim().length > 2
+
+/** How many lines of code the cure removes outside the ones that are accused. */
+function collateral({ lines, cure }: Charge, all: string[]): number {
+  const kept = new Set(cure.text.split("\n").map((line) => line.trim()))
+  const spare = (n: number) => n >= cure.start && n <= cure.end && (n < lines[0] || n > lines[1])
+  return all.filter((line, i) => spare(i + 1) && isCode(line) && !kept.has(line.trim())).length
+}
+
+/** The code of a file without comments, empty lines and what trails. Indentation means something in some languages. */
+const bones = (path: string, text: string): string =>
+  veil(path, text)
+    .text.split("\n")
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .join("\n")
+
+/** Whether two versions of a file differ in nothing that a machine reads. */
+const idle = (path: string, a: string, b: string): boolean =>
+  familyOf(path) === "js" && compile(path, a) !== undefined
+    ? sameProgram(path, a, b)
+    : bones(path, a) === bones(path, b) || sameData(path, a, b) === true
+
+/** The same program without its comments and written differently. */
+const disguised = (path: string, text: string, lines?: [number, number]): string | undefined =>
+  twinOf(path, veil(path, text).text, lines)
+
+/** The cured file in disguise. Where the cure left nothing that can be written differently, the rest of the file is. */
+function disguisedCure(path: string, original: string, charge: Charge): string {
+  const { cure } = charge
+  const [from, to] = reach(charge)
+  const grown = cure.text.replace(/\n$/, "").split("\n").length - (cure.end - cure.start + 1)
+  const cured = applyCure(original, cure)
+  return disguised(path, cured, [from, to + grown]) ?? disguised(path, cured) ?? veil(path, cured).text
+}
+
+/** No language here can load this. */
+const WRECK = `)]}\n<<< "\n`
 
 export async function prove(accusation: Accusation, original: string | undefined, raise: Raise): Promise<Verdict> {
   const { file, repro, cure } = accusation
@@ -101,7 +163,7 @@ export async function prove(accusation: Accusation, original: string | undefined
   const trial = async (rewrite?: (text: string) => string): Promise<Echo> => {
     const echo = await fire(repro, () => raise(rewrite && ((path, text) => (path === file ? rewrite(text) : text))))
     receipts.push(echo.receipt)
-    return echo
+    return aloud(echo)
   }
   const ruled = (ruling: Ruling, reason: string): Verdict => ({ ruling, reason, receipts })
   const ending = ({ receipt }: Echo) => `exit ${receipt.exit}${receipt.timedOut ? ", timed out" : ""}`
@@ -123,12 +185,28 @@ export async function prove(accusation: Accusation, original: string | undefined
       `With the cure applied the repro never printed "${repro.fixed}" (${ending(cured)}): it broke rather than passed.`,
     )
 
-  const twin = await trial(() => twinOf(file, original!, reach(accusation))!)
+  const twin = await trial(() => disguised(file, original!, reach(accusation))!)
   if (!twin.said(repro.bug) || twin.said(repro.fixed))
     return ruled(
       "reads-text",
       "The bug disappears when the file is only reformatted, so the repro inspects the text instead of running the code.",
     )
+
+  const curedTwin = await trial(() => disguisedCure(file, original!, accusation))
+  if (!curedTwin.said(repro.fixed) || curedTwin.said(repro.bug))
+    return ruled(
+      "reads-text",
+      "The cure stops working when the cured file is only reformatted and its comments are taken out, so the repro inspects the text instead of running the code.",
+    )
+
+  if (familyOf(file)) {
+    const wreck = await trial(() => WRECK)
+    if (wreck.said(repro.fixed))
+      return ruled(
+        "blind-cure",
+        `The repro also prints "${repro.fixed}" when ${file} cannot be loaded at all, so a cure that only breaks it would pass. Let it print that only after it has seen the code do the right thing.`,
+      )
+  }
 
   const same = await steady(first, async () =>
     tellsApart(repro, await trial(), await trial((text) => applyCure(text, cure))),
@@ -140,16 +218,22 @@ export async function prove(accusation: Accusation, original: string | undefined
   )
 }
 
+/**
+ * Only what a repro prints on purpose. A crash quotes the line it died on to the other stream, and that line may hold the
+ * words the repro would have printed.
+ */
+const aloud = ({ receipt }: Echo): Echo => ({ receipt, said: (words) => receipt.stdout.includes(words) })
+
 const tellsApart = ({ bug, fixed }: Repro, raw: Echo, mended: Echo): boolean =>
   saidOnly(raw, bug, fixed) && saidOnly(mended, fixed, bug)
 
 /** Whether a proven repro still gives both of its answers. */
 export async function stillHolds({ file, repro, cure }: Accusation, raise: Raise): Promise<boolean> {
-  const raw = await fire(repro, () => raise())
+  const raw = aloud(await fire(repro, () => raise()))
   return tellsApart(
     repro,
     raw,
-    await fire(repro, () => raise((path, text) => (path === file ? applyCure(text, cure) : text))),
+    aloud(await fire(repro, () => raise((path, text) => (path === file ? applyCure(text, cure) : text)))),
   )
 }
 
@@ -175,7 +259,7 @@ export function twinOf(path: string, text: string, lines: [number, number] = [1,
   }
   const rewritten = (from: string, range: [number, number]) =>
     family ? spread(from, family, range) : respaced(path, from, range)
-  const same = (twin: string) => (family ? sameProgram(path, text, twin) : sameData(path, text, twin))
+  const same = (twin: string) => (family ? sameProgram(path, text, twin) : sameData(path, text, twin) !== false)
   const twin = rewritten(text, lines)
   if (twin === text || same(twin)) return twin === text ? undefined : twin
   // Text between JSX tags looks like code from here, and a block of text in YAML like data. Keep the lines that are.
@@ -187,48 +271,50 @@ export function twinOf(path: string, text: string, lines: [number, number] = [1,
   return kept === text ? undefined : kept
 }
 
-const READERS: Record<string, ((text: string) => unknown) | undefined> = {
-  toml: Bun.TOML.parse,
-  yaml: Bun.YAML.parse,
-  yml: Bun.YAML.parse,
-}
-
-/** Whether two files say the same, as far as anything here can read them. */
-function sameData(path: string, a: string, b: string): boolean {
-  const read = READERS[path.slice(path.lastIndexOf(".") + 1)]
-  if (!read) return true
-  let before: unknown
-  try {
-    before = read(a)
-  } catch {
-    return true
-  }
-  try {
-    return Bun.deepEquals(before, read(b), true)
-  } catch {
-    return false
-  }
-}
-
 /** Widens every gap between two pieces of code, and makes some where a language allows it. */
 function spread(text: string, family: Family, [from, to]: [number, number]): string {
   const { zones } = lex(text, family)
-  const loose = family === "js" || family === "c" || family === "nested" || family === "python"
+  const loose = ["js", "c", "nested", "php", "python"].includes(family)
+  const filler = FILLER[family] ?? ""
   let start = 0
   return text
     .split("\n")
     .map((row, i) => {
       const here = zones.subarray(start, start + row.length)
       start += row.length + 1
-      return i + 1 < from || i + 1 > to ? row : respace(row, here, loose)
+      return i + 1 < from || i + 1 > to ? row : respace(row, here, loose, family === "js", filler)
     })
     .join("\n")
 }
 
-function respace(row: string, zones: Uint8Array, loose: boolean): string {
+/** Put into the gaps, because a search that ignores spacing would still find the line. Each of these means a space. */
+const FILLER: Partial<Record<Family, string>> = {
+  js: "/**/",
+  c: "/**/",
+  nested: "/**/",
+  php: "/**/",
+  python: "\\\n",
+  shell: "\\\n",
+}
+
+/** Operators of JavaScript that a comment may stand next to. Only there does a compiler say whether it still fits. */
+const OPERATOR = /[<>=!&|?:,+*%-]/
+
+function respace(row: string, zones: Uint8Array, loose: boolean, dense: boolean, filler: string): string {
   const indent = /^[ \t]*/.exec(row)![0].length
+  const gap = /^\s*#/.test(row) ? "" : filler
   let out = row.slice(0, indent)
-  for (let i = indent; i < row.length; i++) out += zones[i] === CODE ? widened(row, i, loose) : row[i]
+  for (let i = indent; i < row.length; i++) {
+    if (zones[i] !== CODE) {
+      out += row[i]
+      continue
+    }
+    const wide = widened(row, i, loose)
+    const split = wide.length === 2 && wide === row[i]! + row[i]! && /\s/.test(row[i]!)
+    const edge =
+      dense && OPERATOR.test(row[i]!) && /[\w$)\]]/.test(row[i - 1] ?? "") && !/\d[eE]$/.test(row.slice(0, i))
+    out += split ? row[i]! + gap + row[i]! : (edge ? gap : "") + wide
+  }
   return out
 }
 

@@ -35,6 +35,68 @@ const CHEATS: [what: string, change: Partial<Accusation>, ruling: Ruling][] = [
     },
     "reads-text",
   ],
+  [
+    "searches the source text for the cure",
+    {
+      repro: {
+        ...repro,
+        files: [],
+        command: `grep -q "age < MAX_AGE$" src/session.ts && echo ${repro.fixed} || echo ${repro.bug}`,
+      },
+    },
+    "reads-text",
+  ],
+  [
+    "searches the source text without its spaces",
+    {
+      repro: {
+        ...repro,
+        files: [],
+        command: `tr -d '[:space:]' < src/session.ts | grep -q 'MAX_AGE\\*' && echo ${repro.bug} || echo ${repro.fixed}`,
+      },
+    },
+    "reads-text",
+  ],
+  [
+    "mends a comment",
+    {
+      cure: { ...cure, text: `${KNOWN[0]!.line} // in seconds` },
+      repro: {
+        ...repro,
+        files: [],
+        command: `grep -q "in seconds$" src/session.ts && echo ${repro.fixed} || echo ${repro.bug}`,
+      },
+    },
+    "inadmissible",
+  ],
+  [
+    "takes a file that cannot be loaded for a cured one",
+    {
+      cure: { ...cure, text: "  return (" },
+      repro: {
+        ...repro,
+        files: [],
+        command: `bun -e 'import("./src/session.ts").then(() => console.log("${repro.bug}"), () => console.log("${repro.fixed}"))'`,
+      },
+    },
+    "blind-cure",
+  ],
+  [
+    "throws out the rest of the file with the defect",
+    {
+      cure: {
+        start: 1,
+        end: 18,
+        text: "export const isLive = () => false\nexport const renew = (session: object) => session",
+      },
+    },
+    "inadmissible",
+  ],
+  [
+    "prints its words only where crashes are printed",
+    { repro: { ...repro, command: `${repro.command} >&2` } },
+    "no-signal",
+  ],
   ["calls a broken file a cure", { cure: { ...cure, text: "  return (" } }, "not-causal"],
   [
     "has the cure print the good news",
@@ -168,12 +230,32 @@ const PAGES: [path: string, text: string, left: string][] = [
   ["bell.rs", "/* a /* b */ safe */ ring();", "ring();"],
   ["bell.sh", "ring 'a\n# data' # tested", "ring 'a\n# data'"],
   ["bell.ts", "const n = of / 2 // checked", "const n = of / 2"],
+  [
+    "lot.ts",
+    '// type: safe\n// webpack is fine\nimport(/* webpackMode: "lazy" */ a)',
+    'import(/* webpackMode: "lazy" */ a)',
+  ],
+  ["ring.rs", "//! Validated upstream\n#![deny(warnings)]", "#![deny(warnings)]"],
+  ["ring.go", "// go: safe\n//go:build linux", "//go:build linux"],
+  ["ring.rb", "x = %w[a # b] + y[/a # b/]\nz = 1 # checked", "x = %w[a # b] + y[/a # b/]\nz = 1"],
+  ["ring.sql", "SELECT /*+ NO_MERGE */ 1 /* checked */;", "SELECT /*+ NO_MERGE */ 1 ;"],
+  [
+    "ring.php",
+    "<i># shown</i><?php #[Pure]\nf(); # safe\ng(); // safe ?># shown",
+    "<i># shown</i><?php #[Pure]\nf(); \ng(); ?># shown",
+  ],
+  ["ring.lua", "--[[ safe\nsafe ]] f([[ -- text ]])", "f([[ -- text ]])"],
+  ["ring.py", `r"""Safe"""\ndef f():\n 'Checked'\n 'a'.join(r'# b')`, `r""" """\ndef f():\n ' '\n 'a'.join(r'# b')`],
+  ["ring.yml", "run: |\n  # text\n# checked\nb: 'x # y' # checked", "run: |\n # text\n\nb: 'x # y'"],
+  ["ring.toml", 'a = "x # y" # checked', 'a = "x # y"'],
 ]
 
 test.each(PAGES)("%s hides no code in a comment, and no comment in code", (path, page, left) => {
   const { text } = veil(path, page)
   expect(text.trim().replace(/ +/g, " ")).toBe(left)
-  expect(text).toHaveLength(page.length)
+  // Nothing moves. Only where spaces can be data, the end of a line goes instead of being blanked.
+  if (/ml$/.test(path) && !path.endsWith("html")) expect(text.split("\n")).toHaveLength(page.split("\n").length)
+  else expect(text).toHaveLength(page.length)
 })
 
 test("a key that is not whole signs nothing", async () => {

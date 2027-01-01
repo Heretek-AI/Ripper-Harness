@@ -80,6 +80,15 @@ const RECORDED = [
   "lot",
 ] as const
 
+/**
+ * What each kind of stage leaves of the budget for those after it. The promise breakers and gatekeepers come after the
+ * readers and notice more for the money, and a charge that nobody tries shows nothing.
+ */
+const KEPT = { reading: 0.55, lists: 0.3 }
+
+const sharing = (ctx: RunContext, kept: number): RunContext =>
+  kept > 0 ? { ...ctx, budget: ctx.budget.holdBack(kept) } : ctx
+
 function buildStageTiming(stage: Stage, ms: number, own: SeatMetrics[]): StageTiming {
   const active = own
     .filter((s) => s.turns > 0)
@@ -241,9 +250,10 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
     })
   }
 
+  const reading = sharing(ctx, KEPT.reading)
   const read = seated.includes("hunter")
     ? await timedStage("hunt", () =>
-        hunt(ctx, tree, lots, docket, {
+        hunt(reading, tree, lots, docket, {
           done: doneShifts,
           onDone: async (record) => {
             doneShifts.set(record.key, record)
@@ -252,11 +262,11 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         }),
       )
     : 0
-  markCompleted(ctx, completedStages, "hunt")
+  markCompleted(reading, completedStages, "hunt")
 
   const unheard = seated.includes("confronter")
     ? await timedStage("confront", () =>
-        confront(ctx, tree, lots, docket, lies, {
+        confront(reading, tree, lots, docket, lies, {
           done: doneConfronts,
           onDone: async (lotId) => {
             doneConfronts.add(lotId)
@@ -265,12 +275,14 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         }),
       )
     : 0
-  markCompleted(ctx, completedStages, "confront")
+  markCompleted(reading, completedStages, "confront")
+
+  const lists = sharing(ctx, KEPT.lists)
 
   if (seated.includes("oathbreaker")) {
     oaths = await timedStage("oaths", () =>
       runOathsStage({
-        ctx,
+        ctx: lists,
         tree,
         scope,
         docket,
@@ -283,13 +295,13 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         },
       }),
     )
-    markCompleted(ctx, completedStages, "oaths")
+    markCompleted(lists, completedStages, "oaths")
   }
 
   if (seated.includes("gatekeeper")) {
     doors = await timedStage("doors", () =>
       runDoorsStage({
-        ctx,
+        ctx: lists,
         tree,
         scope,
         docket,
@@ -302,14 +314,13 @@ export async function audit(ctx: RunContext, options: AuditOptions = {}): Promis
         },
       }),
     )
-    markCompleted(ctx, completedStages, "doors")
+    markCompleted(lists, completedStages, "doors")
   }
 
   const { findings } = docket
   await timedStage("prove", () => {
     // Keep a share of the budget back so arbitration still runs when proving hits its cap.
-    const proveCtx = settings.reserve > 0 ? { ...ctx, budget: ctx.budget.holdBack(settings.reserve) } : ctx
-    return prosecute(proveCtx, tree, findings, persist)
+    return prosecute(sharing(ctx, settings.reserve), tree, findings, persist)
   })
   markCompleted(ctx, completedStages, "prove")
 
@@ -432,6 +443,11 @@ export function reckon({ findings, salt, lots, promises, doors, absent, lies }: 
   if (missing) return blind(missing)
   if (lots.unheard > 0)
     return blind(`Nobody finished checking what the comments say about ${lots.unheard} of ${lots.total} lots.`)
+  const unasked = [
+    promises.total === 0 && promises.left > 0 && "promises",
+    doors.total === 0 && doors.left > 0 && "doors",
+  ].filter(Boolean)
+  if (unasked.length > 0) return blind(`The settings left out all ${unasked.join(" and all ")}.`)
   if (promises.settled < promises.total || doors.settled < doors.total) return blind("A list was not finished.")
   if (salt.length === 0)
     return {

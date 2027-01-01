@@ -130,11 +130,11 @@ export class Budget {
     if (this.parent?.gone) return this.parent.why
     if (this.dollars >= this.spend) {
       return this.parent
-        ? `the proving share of $${this.parent.spend} is reached, keeping the rest for arbitration`
+        ? `the share of $${this.parent.spend} for this stage is reached, and the rest is kept for the next ones`
         : `the limit of $${this.spend} is reached`
     }
     return this.parent
-      ? "the proving share of the token budget is reached, keeping the rest for arbitration"
+      ? "the share of the token budget for this stage is reached, and the rest is kept for the next ones"
       : "the token budget ran out"
   }
 }

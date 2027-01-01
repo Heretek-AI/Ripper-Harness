@@ -177,7 +177,8 @@ async function pickedFrom(
   scope: string[],
 ): Promise<{ picked: Promised[]; left: number }> {
   const most = ctx.settings.promises
-  const batches = most > 0 ? batchesOf(tree, claims, most) : []
+  if (most === 0) return { picked: [], left: claims.length }
+  const batches = batchesOf(tree, claims, most)
   const sheaves: Sheaf[][] = batches.map(() => [])
   await inBatches([...batches.entries()], ctx.settings.parallel, async ([i, { own, quota }]) => {
     const seat = batches.length > 1 ? `clerk ${i + 1}` : "clerk"
