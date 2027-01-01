@@ -217,7 +217,7 @@ export const bugsInScope = (key: BugKeyEntry[], scope: readonly string[]): BugKe
   key.filter((bug) =>
     bug.src.some((file) =>
       scope.some((path) => {
-        const clean = path.replace(/\/+$/, "")
+        const clean = path.endsWith("/") ? path.slice(0, -1) : path
         return clean === "." || file === clean || file.startsWith(`${clean}/`)
       }),
     ),

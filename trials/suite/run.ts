@@ -9,14 +9,14 @@
 // is shown beside it. Started again with the same --out, it keeps every finished run and every
 // answer of the judges, and goes on where it stopped. `--kind intent` runs the cases with INTENT.md.
 import { appendFile, mkdir, rename, stat } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { findJail, type Jail } from "../../src/core/bench.ts"
 import type { AuditReport } from "../../src/flow/audit.ts"
 import { formatMarkdownReport, gradeRipperReport, summarizeSuite } from "./grade.ts"
 import { checkDateGuard, checkIsolationGuard } from "./guards.ts"
 import { agreedByJudges, blindMatch, type MatchEntry, sectionsOf } from "./match.ts"
+import { assertWithin, confineToRoots, safeSegment } from "./paths.ts"
 import {
   activeBugsForModel,
   type BugKeyEntry,
@@ -29,41 +29,6 @@ import {
   type SuiteSize,
   validateSplitByProject,
 } from "./schema.ts"
-
-const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/
-
-/** Confines a CLI path argument to untainted roots (cwd, tmpdir, or $SUITE) via direct prefix checks. */
-function confineToRoots(target: string, label: string): string {
-  if (target.includes("\0")) throw new Error(`${label} contains a null byte.`)
-  const resolved = resolve(target)
-  const cwdBase = resolve(process.cwd())
-  if (resolved === cwdBase) return cwdBase
-  if (resolved.startsWith(`${cwdBase}${sep}`)) return resolved
-  const tmpBase = resolve(tmpdir())
-  if (resolved === tmpBase) return tmpBase
-  if (resolved.startsWith(`${tmpBase}${sep}`)) return resolved
-  const envSuite = process.env.SUITE
-  if (envSuite) {
-    const suiteBase = resolve(envSuite)
-    if (resolved === suiteBase) return suiteBase
-    if (resolved.startsWith(`${suiteBase}${sep}`)) return resolved
-  }
-  throw new Error(`${label} ("${resolved}") must stay inside cwd, tmpdir, or $SUITE.`)
-}
-
-function assertWithin(base: string, target: string, label: string): string {
-  if (target.includes("\0")) throw new Error(`${label} contains a null byte.`)
-  const root = resolve(base)
-  const resolved = resolve(root, target)
-  if (resolved === root) return root
-  if (!resolved.startsWith(`${root}${sep}`)) throw new Error(`${label} ("${resolved}") is outside "${root}".`)
-  return resolved
-}
-
-function safeSegment(name: string, label: string): string {
-  if (!SAFE_SEGMENT.test(name) || name.includes("..")) throw new Error(`Invalid ${label} "${name}".`)
-  return name
-}
 
 function resolveFrom(baseDir: string, path: string, label: string): string {
   const full = isAbsolute(path) ? resolve(path) : resolve(baseDir, path)
@@ -152,9 +117,7 @@ async function writeScopedOpenCodePrompt(
   if (kind === "intent")
     parts.push("`INTENT.md` says what this project is meant to do. A place where the code does not do that is a bug.")
   if (scope.length > 0)
-    parts.push(
-      `Scope: audit ONLY these paths (ignore files outside them):\n${scope.map((path) => `- ${path}`).join("\n")}`,
-    )
+    parts.push(["Scope: audit ONLY these paths (ignore files outside them):", ...scope.map((p) => `- ${p}`)].join("\n"))
   const scoped = `${parts.join("\n\n")}\n`
   const promptPath = assertWithin(caseOut, join(caseOut, "opencode-prompt.md"), "scoped prompt")
   await Bun.write(promptPath, scoped)

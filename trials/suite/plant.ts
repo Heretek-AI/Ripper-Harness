@@ -9,8 +9,9 @@
 import { existsSync } from "node:fs"
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, join } from "node:path"
 import { parseArgs } from "node:util"
+import { assertWithin, confineToRoots, safeSegment } from "./paths.ts"
 import type { BugKeyEntry, IntentCaseKey } from "./schema.ts"
 
 async function git(cwd: string, args: string[], input = ""): Promise<string> {
@@ -95,23 +96,24 @@ async function main(): Promise<void> {
     )
     process.exit(2)
   }
-  const suite = resolve(values.suite)
-  const key = (await Bun.file(values.key).json()) as IntentCaseKey
+  const suite = confineToRoots(values.suite, "--suite")
+  const key = (await Bun.file(confineToRoots(values.key, "--key")).json()) as IntentCaseKey
+  const id = safeSegment(key.id, "case id")
   const { baseSha, bugs } = await plantCase(
     key,
-    resolve(values.repo),
-    await Bun.file(values.intent).text(),
-    join(suite, "checkouts", key.id),
+    confineToRoots(values.repo, "--repo"),
+    await Bun.file(confineToRoots(values.intent, "--intent")).text(),
+    assertWithin(suite, join("checkouts", id), "checkout"),
   )
-  const keyDir = join(suite, "keys", key.id)
+  const keyDir = assertWithin(suite, join("keys", id), "key folder")
   await mkdir(keyDir, { recursive: true })
   await Bun.write(join(keyDir, "key.json"), JSON.stringify({ project: key.repo, baseSha, bugs }, null, 2))
-  const scopes = { id: key.id, project: key.repo, kind: "intent", half: values.half, baseSha, confirmed: bugs.length }
+  const scopes = { id, project: key.repo, kind: "intent", half: values.half, baseSha, confirmed: bugs.length }
   await Bun.write(
     join(keyDir, "scopes.json"),
     JSON.stringify({ ...scopes, small: values.scope, full: values.scope }, null, 2),
   )
-  console.log(`${key.id}: ${bugs.length} broken promises at ${baseSha.slice(0, 12)}`)
+  console.log(`${id}: ${bugs.length} broken promises at ${baseSha.slice(0, 12)}`)
 }
 
 if (import.meta.main) await main()
