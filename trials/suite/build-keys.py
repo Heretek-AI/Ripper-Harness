@@ -315,12 +315,12 @@ def run_pass(
             work_queue.put({**item, "base": base})
     lock = threading.Lock()
 
-    failures: list[BaseException] = []
+    failures: list[Exception] = []
 
     def worker(worker_id: int) -> None:
         try:
             work(worker_id)
-        except BaseException as error:  # a thread dies silently, and the key would be exported without its share
+        except Exception as error:  # a thread dies silently, and the key would be exported without its share
             failures.append(error)
 
     def work(worker_id: int) -> None:

@@ -84,7 +84,8 @@ export async function runOnce(runDir: string, setup: unknown, start?: () => Prom
     )
   // The batch scripts end well whatever happened. From 128 on, a signal ended the run; 124 is its own time limit.
   const exit = Number((await read("exit")) || Number.NaN)
-  if (!(exit < 128)) throw new Error(`${runDir} was interrupted (exit ${exit}). Start the command again to repeat it.`)
+  if (Number.isNaN(exit) || exit >= 128)
+    throw new Error(`${runDir} was interrupted (exit ${exit}). Start the command again to repeat it.`)
   await Bun.write(done, asked)
 }
 
