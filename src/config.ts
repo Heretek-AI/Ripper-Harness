@@ -105,13 +105,27 @@ const DEFAULTS: Settings = {
   providers: BUILT_IN,
 }
 
+/** How much of a project is put to the test. */
+const DEPTHS = ["salt", "orders", "promises", "doors", "place"] as const
+
 export const userConfigPath = () =>
   join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "ripper", "config.json")
 
 export async function loadSettings(root: string): Promise<Settings> {
   const user = await readJson(userConfigPath())
   // Neither an endpoint nor a limit on what is spent is a project's to set.
-  const { providers: _, spend: __, prices: ___, ...project } = await readJson(join(root, ".ripper", "config.json"))
+  const {
+    providers: _,
+    spend: __,
+    prices: ___,
+    forewarn: ____,
+    reserve: _____,
+    ...project
+  } = await readJson(join(root, ".ripper", "config.json"))
+  // Nor is how hard it is looked at. It can ask for more than its user does, and not for less.
+  const own = { ...DEFAULTS, ...user }
+  for (const name of DEPTHS) if (project[name] !== undefined) project[name] = Math.max(own[name], project[name])
+  if (project.lot !== undefined) project.lot = Math.min(own.lot, project.lot)
   const env = process.env.RIPPER_MODEL ? { model: process.env.RIPPER_MODEL } : {}
   const settings = {
     ...DEFAULTS,

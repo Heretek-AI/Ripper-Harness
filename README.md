@@ -89,12 +89,13 @@ An audit has three verdicts. `guilty` means something was proven. `clean` means 
 
 ## Settings
 
-Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper/config.json` with the same fields, except `providers`, `spend` and `prices`: a project you clone cannot send your key to somebody's server, or lift your limit.
+Your own file is `~/.config/ripper/config.json`. A repository can carry `.ripper/config.json` with the same fields, except `providers`, `spend` and `prices`: a project you clone cannot send your key to somebody's server, or lift your limit. It cannot have itself looked at less closely either: `salt`, `orders`, `promises`, `doors` and `place` only count when they are higher than yours, `lot` when it is lower, and `forewarn` and `reserve` never.
 
 | Field | Default | |
 |---|---|---|
 | `tokens` | `4000000` | Hard limit for one run |
 | `spend` | unset | Hard limit in dollars for one run (needs `prices`) |
+| `reserve` | `0.15` | Share of the limit that the proofs leave for second opinions |
 | `parallel` | `4` | Agents at once |
 | `lot` | `900` | Lines of code per reader. Smaller suits smaller models |
 | `salt` | `2` | Defects planted per reader |
